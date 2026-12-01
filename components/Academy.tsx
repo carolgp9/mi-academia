@@ -1,3 +1,4 @@
+
 "use client";
 import {useEffect,useState,useRef} from "react";
 import {supabase} from "@/lib/supabase";
@@ -23,7 +24,7 @@ function parseTest(raw:string):Q[]{
  for(const m of candidates){if(!starts.length||+m[1]===+starts[starts.length-1][1]+1)starts.push(m);}
  const out:Q[]=[];
  const clean=(s:string)=>s.replace(/\s+/g," ").trim();
- const marker=/\s+(?=(?:Constituci[oó]n\s+Espa[ñn]ola\s+de\s+1978\s*:|(?:La\s+)?Constituci[oó]n\s+Espa[ñn]ola\s+de\s+1978\s+(?:fue\s*:|est[aá]\s+compuesta)|Caracter[ií]sticas\s+generales\s+de\s+la\s+Constituci[oó]n|Explicaci[oó]n\s*:|Justificaci[oó]n\s*:))/i;
+ const marker=/\s+(?=(?:Constituci[oó]n\s+Espa[ñn]ola\s+de\s+1978\s*:|(?:La\s+)?Constituci[oó]n\s+Espa[ñn]ola\s+de\s+1978\s+(?:fue\s*:|est[aá]\s+compuesta)|Caracter[ií]sticas\s+generales\s+de\s+la\s+Constituci[oó]n|Explicaci[oó]n\s*:|Justificaci[oó]n\s*:|(?<=[.!?]\s)(?:Ley\s+Org[aá]nica\s+\d|Ley\s+\d+\/\d+|Real\s+Decreto(?:-ley)?\s+\d|Art[ií]culo\s+\d|Constituci[oó]n\s+Es\s*pa[ñn]ola\s+de\s+1978\s*:|Los\s+vocales\s+son\s+nombrados\s+por\s+un\s+per[ií]odo\s+de\s+mandato)))/i;
  for(let i=0;i<starts.length;i++){
   const m=starts[i];let block=body.slice(m.index!+m[0].length,starts[i+1]?.index??body.length).trim();
   const sol=block.match(/(?:^|\n|\s)(?:respuesta\s+correcta|soluci[oó]n|correcta)\s*[:=\-]\s*([a-j])\b/i);
@@ -42,10 +43,10 @@ function parseTest(raw:string):Q[]{
   }
   if(seq.length<2)continue;
   const question=clean(block.slice(0,seq[0].index));const detected:number[]=[];
-  const options=seq.map((o,j)=>{let value=clean(block.slice(o.index!+o[0].length,seq[j+1]?.index??block.length));const mark=value.match(marker);if(mark&&mark.index!==undefined){detected.push(j);explanation=value.slice(mark.index).trim();value=value.slice(0,mark.index).trim();}return value;});
+  const options=seq.map((o,j)=>{let value=clean(block.slice(o.index!+o[0].length,seq[j+1]?.index??block.length));const mark=value.match(marker);if(mark&&mark.index!==undefined){detected.push(j);explanation=value.slice(mark.index).trim();value=value.slice(0,mark.index).trim().replace(/\s+([.,;:])/g,"$1");}return value;});
   if(!question||options.some(o=>!o))continue;
   const letter=sol?.[1].toLowerCase()||key[+m[1]];const idx=letter?letter.charCodeAt(0)-97:detected.length===1?detected[0]:-1;
-  const correctIndex=idx>=0&&idx<options.length?idx:-1;
+  const correctIndex=idx>=0&&idx<options.length&&!(letter&&detected.length===1&&detected[0]!==idx)?idx:-1;
   out.push({question,options,correctIndex,explanation:explanation||(correctIndex<0?"Solución no detectada: selecciónala manualmente.":"Respuesta detectada automáticamente; compruébala.")});
  }
  return out;
@@ -201,3 +202,7 @@ export default function Academy(){
  {view==="calendar"&&<section className="panel"><h2>📅 Mi calendario de estudio</h2><p>Días estudiados este mes: {[...studied].filter(d=>d.startsWith(localDay(month).slice(0,7))).length} · 🔥 Racha: {streak} días</p><div className="actions"><button onClick={()=>Month(new Date(month.getFullYear(),month.getMonth()-1,1))}>←</button><b>{month.toLocaleDateString("es-ES",{month:"long",year:"numeric"})}</b><button onClick={()=>Month(new Date(month.getFullYear(),month.getMonth()+1,1))}>→</button></div><div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))",gap:4,margin:"16px 0"}}>{["L","M","X","J","V","S","D"].map(d=><b key={d} style={{textAlign:"center"}}>{d}</b>)}{Array.from({length:(month.getDay()+6)%7},(_,i)=><span key={"empty"+i}/>)}{Array.from({length:new Date(month.getFullYear(),month.getMonth()+1,0).getDate()},(_,i)=>{const d=localDay(new Date(month.getFullYear(),month.getMonth(),i+1));return <button key={d} onClick={()=>{Selected(d);PlanText(plans[d]||"");}} style={{padding:"10px 0",borderRadius:10,background:studied.has(d)?"#dcfce7":plans[d]?"#ffedd5":"#f3efff",color:"#30234d",border:selected===d?"2px solid #6942e8":"1px solid #ddd",fontWeight:d===today?800:400}}>{i+1}{studied.has(d)?" ✓":plans[d]?" •":""}</button>;})}</div><p>Verde: estudiado · Naranja: planificado · Borde morado: seleccionado</p><h3>{selected}</h3><label>Objetivo de estudio<input value={planText} onChange={e=>PlanText(e.target.value)} placeholder="Tema o tarea pendiente"/></label><div className="actions"><button className="primary" disabled={!calendarReady||calendarBusy} onClick={()=>saveCalendarDay(planText.trim())}>Guardar objetivo</button><button disabled={!calendarReady||calendarBusy||!plans[selected]} onClick={()=>saveCalendarDay("")} style={{padding:10,borderRadius:10,background:"#fee2e2",color:"#991b1b"}}>Eliminar objetivo</button><button disabled={!calendarReady||calendarBusy} onClick={()=>saveCalendarDay(undefined,!studyDays.includes(selected))}>{studyDays.includes(selected)?"Desmarcar día":"Marcar como estudiado"}</button></div><h3>Actividad del día</h3><p>{dayActivities.length} test realizados · Nota media: {dayActivities.length?(dayActivities.reduce((n,r)=>n+Number(r.score),0)/dayActivities.length).toFixed(2):"—"}</p>{dayActivities.map(r=><div key={r.id} style={{padding:12,borderBottom:"1px solid #ddd"}}><b>{r.test_title}</b><p>{r.test_type==="daily"?"Reto diario":r.test_type==="sim"?"Simulacro":r.test_type==="errors"?"Test de errores":"Test"} · Nota: {Number(r.score).toFixed(2)} / 10 · {r.correct} aciertos · {r.incorrect} errores · {r.unanswered} sin responder</p><button disabled={calendarBusy} onClick={()=>{DeleteTarget(r.id);DeleteMessage("");}} style={{padding:10,borderRadius:10,background:"#fee2e2",color:"#991b1b"}}>🗑 Eliminar registro</button>{deleteTarget===r.id&&<div style={{marginTop:10,padding:12,background:"#fff1f2",borderRadius:10}}><p>¿Eliminar este resultado del calendario y de Mi progreso? El test original se conservará.</p><button disabled={calendarBusy} onClick={()=>deleteActivity(r)} style={{padding:10,background:"#991b1b",color:"white",borderRadius:8}}>Sí, eliminar</button> <button disabled={calendarBusy} onClick={()=>{DeleteTarget(null);DeleteMessage("");}}>Cancelar</button></div>}</div>)}{deleteMessage&&<p role="status" style={{padding:12,background:"#f3efff",borderRadius:8}}>{deleteMessage}</p>}{!dayActivities.length&&<p className="muted">No hay nuevos exámenes registrados para este día.</p>}<p className="muted">Los nuevos exámenes y objetivos se guardan en la nube. {calendarReady?"Calendario sincronizado.":"Calendario pendiente de cargar."}</p></section>}
  <footer>MI ACADEMIA · Tu esfuerzo, tu progreso.</footer></main></div>
 }
+
+
+
+
