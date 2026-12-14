@@ -5,11 +5,12 @@ import {supabase} from "@/lib/supabase";
 type Q={question:string;options:string[];correctIndex:number;explanation:string};
 type TestCategory="normal"|"repaso";
 type T={id:string;title:string;source_name:string;questions:Q[];created_at:string;category?:TestCategory};
-function categoryOf(t:T):TestCategory{return t.category==="repaso"?"repaso":"normal";}
 type ErrorRow={question_key:string;question:string;options:string[];correct_index:number;explanation:string;source_title:string;times_failed:number;consecutive_correct:number};
+type R={id:string;test_title:string;score:number;correct:number;total:number;created_at:string};
+
+function categoryOf(t:T):TestCategory{return t.category==="repaso"?"repaso":"normal";}
 function keyOf(q:Q){return JSON.stringify([q.question.trim().toLowerCase().replace(/\s+/g," "),q.options.map(x=>x.trim().toLowerCase()).sort()]);}
 function randomize<T,>(items:T[]):T[]{const a=[...items];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
-type R={id:string;test_title:string;score:number;correct:number;total:number;created_at:string};
 
 function parseTest(raw:string):Q[]{
  const text=raw.replace(/\\n/g,"\n").replace(/\r/g,"\n").replace(/\u00a0/g," ").replace(/\f/g,"\n").replace(/^[ \t]*\d{1,3}[ \t]*$/gm,"");
@@ -37,7 +38,6 @@ function parseTest(raw:string):Q[]{
   for(const o of all.slice(first+1)){
    if(o[1].toLowerCase()!==String.fromCharCode(97+seq.length))continue;
    const prev=seq[seq.length-1];const before=block.slice(prev.index!+prev[0].length,o.index);
-   // In this corrected format, an explanation may contain its own lettered list.
    if(marker.test(before)&&seq.length>=3&&!/^\n[ \t]*[a-j][.)]/i.test(o[0]))continue;
    if(marker.test(before)&&seq.length>=3&&/\bConstituci[oó]n\s+Espa[ñn]ola\s+de\s+1978/i.test(before))continue;
    seq.push(o);
@@ -46,31 +46,349 @@ function parseTest(raw:string):Q[]{
   const question=clean(block.slice(0,seq[0].index));const detected:number[]=[];
   const options=seq.map((o,j)=>{let value=clean(block.slice(o.index!+o[0].length,seq[j+1]?.index??block.length));const mark=value.match(marker);if(mark&&mark.index!==undefined){detected.push(j);explanation=value.slice(mark.index).trim();value=value.slice(0,mark.index).trim().replace(/\s+([.,;:])/g,"$1");}return value;});
   if(!question||options.some(o=>!o))continue;
-  const letter=sol?.[1].toLowerCase()||key[+m[1]];const idx=letter?letter.charCodeAt(0)-97:detected.length===1?detected[0]:-1;
+  const letter=sol?.[1].toLowerCase()||key[+m[1]];
+  const idx=letter?letter.charCodeAt(0)-97:detected.length===1?detected[0]:-1;
   const correctIndex=idx>=0&&idx<options.length&&!(letter&&detected.length===1&&detected[0]!==idx)?idx:-1;
   out.push({question,options,correctIndex,explanation:explanation||(correctIndex<0?"Solución no detectada: selecciónala manualmente.":"Respuesta detectada automáticamente; compruébala.")});
  }
  return out;
 }
 
-function dailyDate(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;}
-function seeded<T,>(items:T[],seed:string):T[]{let h=2166136261;for(const c of seed)h=Math.imul(h^c.charCodeAt(0),16777619);const a=[...items];for(let i=a.length-1;i>0;i--){h=(Math.imul(h,1664525)+1013904223)>>>0;const j=h%(i+1);[a[i],a[j]]=[a[j],a[i]];}return a;}
+type PDFLine={text:string;cut:number};
+
+async function readUnderlinedPage(page:any,content:any):Promise<PDFLine[]>{
+ const scale=3,viewport=page.getViewport({scale});
+ const canvas=document.createElement("canvas");
+ canvas.width=Math.ceil(viewport.width);
+ canvas.height=Math.ceil(viewport.height);
+ const ctx=canvas.getContext("2d",{willReadFrequently:true});
+ if(!ctx)throw Error("No se pudo analizar el formato del PDF.");
+ try{
+  await page.render({canvasContext:ctx,canvas,viewport}).promise;
+  const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+  const rows:{y:number;parts:{text:string;x:number;end:number;h:number;font:string}[]}[]=[];
+  for(const item of content.items){
+   if(typeof item.str!=="string"||!item.str.trim())continue;
+   if(!item.transform||Math.abs(item.transform[1])>0.1)continue;
+   const [x,y]=viewport.convertToViewportPoint(item.transform[4],item.transform[5]);
+   const h=Math.abs(item.height*scale)||30;
+   let row=rows.find(r=>Math.abs(r.y-y)<scale*1.1);
+   if(!row){row={y,parts:[]};rows.push(row);}
+   row.parts.push({text:item.str,x,end:x+Math.abs(item.width*scale),h,font:item.fontName});
+  }
+  return rows.sort((a,b)=>a.y-b.y).map(row=>{
+   const parts=row.parts.sort((a,b)=>a.x-b.x);
+   let text="",positions:number[]=[];
+   for(const part of parts){
+    const previous=positions[positions.length-1];
+    if(text&&!/\s$/.test(text)&&!/^\s/.test(part.text)&&part.x-previous>part.h*0.14){
+     text+=" ";positions.push(part.x);
+    }
+    ctx.font=`${part.h}px "${part.font}", Arial, sans-serif`;
+    const width=ctx.measureText(part.text).width||1;
+    for(let i=1;i<=part.text.length;i++){
+     positions.push(part.x+(part.end-part.x)*ctx.measureText(part.text.slice(0,i)).width/width);
+    }
+    text+=part.text;
+   }
+   const first=parts[0],h=Math.max(...parts.map(p=>p.h));
+   const left=Math.max(0,Math.floor(first.x));
+   const right=Math.min(canvas.width-1,Math.ceil(Math.max(...parts.map(p=>p.end))));
+   const label=text.match(/^\s*[a-j][.)\-:]\s*/i);
+   const begin=label?label[0].length:0;
+   const startX=begin?positions[begin-1]:first.x;
+   let bestStart=0,bestEnd=0;
+   for(let y=Math.max(0,Math.floor(row.y+scale*0.35));y<=Math.min(canvas.height-1,Math.ceil(row.y+scale*2.4));y++){
+    let start=-1;
+    for(let x=left;x<=right+1;x++){
+     const idx=(y*canvas.width+x)*4;
+     const dark=x<=right&&pixels[idx]<145&&pixels[idx+1]<145&&pixels[idx+2]<145;
+     if(dark&&start<0)start=x;
+     if(!dark&&start>=0){
+      if(Math.abs(start-startX)<h*1.1&&x-start>Math.max(scale*8,bestEnd-bestStart)){
+       bestStart=start;bestEnd=x;
+      }
+      start=-1;
+     }
+    }
+   }
+   let cut=0;
+   if(bestEnd>bestStart){
+    const boundaries:number[]=[];
+    for(let i=begin+1;i<=text.length;i++){
+     if(i===text.length||/\s/.test(text[i])||/[.!?;:]/.test(text[i-1]))boundaries.push(i);
+    }
+    const near=boundaries.filter(i=>Math.abs(positions[i-1]-bestEnd)<h*0.9);
+    const punctuation=near.filter(i=>/[.!?]/.test(text[i-1]));
+    const choices=punctuation.length?punctuation:near;
+    choices.sort((a,b)=>Math.abs(positions[a-1]-bestEnd)-Math.abs(positions[b-1]-bestEnd));
+    cut=choices[0]||0;
+   }
+   return {text,cut};
+  });
+ }finally{
+  canvas.width=0;canvas.height=0;
+ }
+}
+
+function questionsFromUnderlines(lines:PDFLine[]):Q[]|null{
+ type Block={number:number;question:string[];options:PDFLine[][]};
+ const blocks:Block[]=[];
+ let current:Block|undefined;
+ let invalid=false;
+ for(const line of lines){
+  const value=line.text.trim();
+  if(!value||/^\d{1,3}$/.test(value))continue;
+  const q=value.match(/^(\d{1,4})[.)º:\-–]\s+(.+)/);
+  if(q){
+   const n=Number(q[1]);
+   if(n!==(current?current.number+1:1)){
+    if(current)invalid=true;
+    continue;
+   }
+   current={number:n,question:[q[2]],options:[]};
+   blocks.push(current);
+   continue;
+  }
+  if(!current)continue;
+  const option=line.text.match(/^\s*([a-j])[.)\-:]\s*/i);
+  if(option){
+   const index=option[1].toLowerCase().charCodeAt(0)-97;
+   if(index===current.options.length){
+    const prefix=option[0].length;
+    current.options.push([{text:line.text.slice(prefix),cut:Math.max(0,line.cut-prefix)}]);
+    continue;
+   }
+   invalid=true;
+  }
+  if(current.options.length)current.options[current.options.length-1].push(line);
+  else current.question.push(value);
+ }
+ if(invalid||!blocks.length)return null;
+ const clean=(s:string)=>s.replace(/\s+/g," ").trim();
+ const result:Q[]=[];
+ for(const block of blocks){
+  if(block.options.length<2)return null;
+  const marked=block.options.map((o,i)=>o[0].cut>0?i:-1).filter(i=>i>=0);
+  if(marked.length!==1)return null;
+  const correctIndex=marked[0];
+  let explanation="";
+  const options=block.options.map((option,i)=>{
+   if(i!==correctIndex){
+    return clean(option.map(l=>l.text).join(" ")).replace(new RegExp(`^${String.fromCharCode(97+i)}[.)]\\s*`,"i"),"");
+   }
+   const answer:string[]=[],extra:string[]=[];
+   let ended=false;
+   for(const l of option){
+    if(!ended&&l.cut>0){
+     answer.push(l.text.slice(0,l.cut));
+     const rest=l.text.slice(l.cut).trim();
+     if(rest){extra.push(rest);ended=true;}
+    }else{
+     extra.push(l.text);ended=true;
+    }
+   }
+   explanation=clean(extra.join(" "));
+   return clean(answer.join(" "));
+  });
+  const question=clean(block.question.join(" "));
+  if(!question||options.some(o=>!o))return null;
+  result.push({question,options,correctIndex,explanation:explanation||"Respuesta subrayada en el PDF original."});
+ }
+ return result;
+}
+
+function dailyDate(){
+ const d=new Date();
+ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+}
+
+function seeded<T,>(items:T[],seed:string):T[]{
+ let h=2166136261;
+ for(const c of seed)h=Math.imul(h^c.charCodeAt(0),16777619);
+ const a=[...items];
+ for(let i=a.length-1;i>0;i--){
+  h=(Math.imul(h,1664525)+1013904223)>>>0;
+  const j=h%(i+1);
+  [a[i],a[j]]=[a[j],a[i]];
+ }
+ return a;
+}
+
 function correctionStyle(correct:boolean,selected:boolean):import("react").CSSProperties{
  return correct?{backgroundColor:"#dcfce7",color:"#14532d",border:"1px solid #16a34a",opacity:1}:selected?{backgroundColor:"#fee2e2",color:"#991b1b",border:"1px solid #dc2626",opacity:1}:{};
 }
 
-const frasesMotivadoras = ["Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Te mando un abrazo enorme.", "Confía en ti tanto como yo confío en ti. Te mando un abrazo enorme.", "Un día más de estudio, un paso más hacia tu plaza. Te mando un abrazo enorme.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Te mando un abrazo enorme.", "Estoy orgullosa de cada paso que das. Te mando un abrazo enorme.", "Tu constancia vale más que un día perfecto. Te mando un abrazo enorme.", "Cada error es una oportunidad para aprender. Te mando un abrazo enorme.", "También mereces descansar y disfrutar del camino. Te mando un abrazo enorme.", "Recuerda por qué empezaste. Te mando un abrazo enorme.", "Las grandes metas se construyen con pequeños pasos. Te mando un abrazo enorme.", "Cree en todo lo que eres capaz de conseguir. Te mando un abrazo enorme.", "Hoy también cuenta, aunque avances poquito. Te mando un abrazo enorme.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Te mando un abrazo enorme.", "Una pregunta más, una duda menos. Te mando un abrazo enorme.", "No te compares: sigue tu propio ritmo. Te mando un abrazo enorme.", "Celebra lo que ya has aprendido. Te mando un abrazo enorme.", "Los días difíciles también forman parte del camino. Te mando un abrazo enorme.", "Tienes mucho que ofrecer. Te mando un abrazo enorme.", "La paciencia también es parte del éxito. Te mando un abrazo enorme.", "Estoy contigo en cada paso de esta aventura. Te mando un abrazo enorme.", "Tu futuro merece todo este cariño y esfuerzo. Te mando un abrazo enorme.", "Equivocarse no borra lo que has avanzado. Te mando un abrazo enorme.", "Haz espacio para descansar sin culpa. Te mando un abrazo enorme.", "Cada repaso fortalece lo que sabes. Te mando un abrazo enorme.", "Que las dudas no te hagan olvidar tus capacidades. Te mando un abrazo enorme.", "Hoy es una nueva oportunidad para avanzar. Te mando un abrazo enorme.", "No necesitas hacerlo perfecto para hacerlo bien. Te mando un abrazo enorme.", "Tu dedicación es motivo de orgullo. Te mando un abrazo enorme.", "Poco a poco, estás construyendo tu futuro. Te mando un abrazo enorme.", "Ojalá nunca olvides lo mucho que vales. Te mando un abrazo enorme.", "Pase lo que pase, estoy a tu lado. Te mando un abrazo enorme.", "No hay prisa por demostrar nada a nadie. Te mando un abrazo enorme.", "Una pausa también puede ser productiva. Te mando un abrazo enorme.", "Tu plaza no se consigue en una sola tarde. Te mando un abrazo enorme.", "Hoy toca sumar, no compararse. Te mando un abrazo enorme.", "Me encanta verte perseguir tus sueños. Te mando un abrazo enorme.", "Hasta los días de pocas ganas cuentan. Te mando un abrazo enorme.", "El café no estudia por ti, pero acompaña. Te mando un abrazo enorme.", "Que ningún test te quite la sonrisa. Te mando un abrazo enorme.", "Tu bienestar importa más que cualquier nota. Te mando un abrazo enorme.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Estoy a tu lado.", "Confía en ti tanto como yo confío en ti. Estoy a tu lado.", "Un día más de estudio, un paso más hacia tu plaza. Estoy a tu lado.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Estoy a tu lado.", "Estoy orgullosa de cada paso que das. Estoy a tu lado.", "Tu constancia vale más que un día perfecto. Estoy a tu lado.", "Cada error es una oportunidad para aprender. Estoy a tu lado.", "También mereces descansar y disfrutar del camino. Estoy a tu lado.", "Recuerda por qué empezaste. Estoy a tu lado.", "Las grandes metas se construyen con pequeños pasos. Estoy a tu lado.", "Cree en todo lo que eres capaz de conseguir. Estoy a tu lado.", "Hoy también cuenta, aunque avances poquito. Estoy a tu lado.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Estoy a tu lado.", "Una pregunta más, una duda menos. Estoy a tu lado.", "No te compares: sigue tu propio ritmo. Estoy a tu lado.", "Celebra lo que ya has aprendido. Estoy a tu lado.", "Los días difíciles también forman parte del camino. Estoy a tu lado.", "Tienes mucho que ofrecer. Estoy a tu lado.", "La paciencia también es parte del éxito. Estoy a tu lado.", "Estoy contigo en cada paso de esta aventura. Estoy a tu lado.", "Tu futuro merece todo este cariño y esfuerzo. Estoy a tu lado.", "Equivocarse no borra lo que has avanzado. Estoy a tu lado.", "Haz espacio para descansar sin culpa. Estoy a tu lado.", "Cada repaso fortalece lo que sabes. Estoy a tu lado.", "Que las dudas no te hagan olvidar tus capacidades. Estoy a tu lado.", "Hoy es una nueva oportunidad para avanzar. Estoy a tu lado.", "No necesitas hacerlo perfecto para hacerlo bien. Estoy a tu lado.", "Tu dedicación es motivo de orgullo. Estoy a tu lado.", "Poco a poco, estás construyendo tu futuro. Estoy a tu lado.", "Ojalá nunca olvides lo mucho que vales. Estoy a tu lado.", "Pase lo que pase, estoy a tu lado. Estoy a tu lado.", "No hay prisa por demostrar nada a nadie. Estoy a tu lado.", "Una pausa también puede ser productiva. Estoy a tu lado.", "Tu plaza no se consigue en una sola tarde. Estoy a tu lado.", "Hoy toca sumar, no compararse. Estoy a tu lado.", "Me encanta verte perseguir tus sueños. Estoy a tu lado.", "Hasta los días de pocas ganas cuentan. Estoy a tu lado.", "El café no estudia por ti, pero acompaña. Estoy a tu lado.", "Que ningún test te quite la sonrisa. Estoy a tu lado.", "Tu bienestar importa más que cualquier nota. Estoy a tu lado.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Disfruta también de las pequeñas victorias.", "Confía en ti tanto como yo confío en ti. Disfruta también de las pequeñas victorias.", "Un día más de estudio, un paso más hacia tu plaza. Disfruta también de las pequeñas victorias.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Disfruta también de las pequeñas victorias.", "Estoy orgullosa de cada paso que das. Disfruta también de las pequeñas victorias.", "Tu constancia vale más que un día perfecto. Disfruta también de las pequeñas victorias.", "Cada error es una oportunidad para aprender. Disfruta también de las pequeñas victorias.", "También mereces descansar y disfrutar del camino. Disfruta también de las pequeñas victorias.", "Recuerda por qué empezaste. Disfruta también de las pequeñas victorias.", "Las grandes metas se construyen con pequeños pasos. Disfruta también de las pequeñas victorias.", "Cree en todo lo que eres capaz de conseguir. Disfruta también de las pequeñas victorias.", "Hoy también cuenta, aunque avances poquito. Disfruta también de las pequeñas victorias.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Disfruta también de las pequeñas victorias.", "Una pregunta más, una duda menos. Disfruta también de las pequeñas victorias.", "No te compares: sigue tu propio ritmo. Disfruta también de las pequeñas victorias.", "Celebra lo que ya has aprendido. Disfruta también de las pequeñas victorias.", "Los días difíciles también forman parte del camino. Disfruta también de las pequeñas victorias.", "Tienes mucho que ofrecer. Disfruta también de las pequeñas victorias.", "La paciencia también es parte del éxito. Disfruta también de las pequeñas victorias.", "Estoy contigo en cada paso de esta aventura. Disfruta también de las pequeñas victorias.", "Tu futuro merece todo este cariño y esfuerzo. Disfruta también de las pequeñas victorias.", "Equivocarse no borra lo que has avanzado. Disfruta también de las pequeñas victorias.", "Haz espacio para descansar sin culpa. Disfruta también de las pequeñas victorias.", "Cada repaso fortalece lo que sabes. Disfruta también de las pequeñas victorias.", "Que las dudas no te hagan olvidar tus capacidades. Disfruta también de las pequeñas victorias.", "Hoy es una nueva oportunidad para avanzar. Disfruta también de las pequeñas victorias.", "No necesitas hacerlo perfecto para hacerlo bien. Disfruta también de las pequeñas victorias.", "Tu dedicación es motivo de orgullo. Disfruta también de las pequeñas victorias.", "Poco a poco, estás construyendo tu futuro. Disfruta también de las pequeñas victorias.", "Ojalá nunca olvides lo mucho que vales. Disfruta también de las pequeñas victorias.", "Pase lo que pase, estoy a tu lado. Disfruta también de las pequeñas victorias.", "No hay prisa por demostrar nada a nadie. Disfruta también de las pequeñas victorias.", "Una pausa también puede ser productiva. Disfruta también de las pequeñas victorias.", "Tu plaza no se consigue en una sola tarde. Disfruta también de las pequeñas victorias.", "Hoy toca sumar, no compararse. Disfruta también de las pequeñas victorias.", "Me encanta verte perseguir tus sueños. Disfruta también de las pequeñas victorias.", "Hasta los días de pocas ganas cuentan. Disfruta también de las pequeñas victorias.", "El café no estudia por ti, pero acompaña. Disfruta también de las pequeñas victorias.", "Que ningún test te quite la sonrisa. Disfruta también de las pequeñas victorias.", "Tu bienestar importa más que cualquier nota. Disfruta también de las pequeñas victorias.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Date el mérito que mereces.", "Confía en ti tanto como yo confío en ti. Date el mérito que mereces.", "Un día más de estudio, un paso más hacia tu plaza. Date el mérito que mereces.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Date el mérito que mereces.", "Estoy orgullosa de cada paso que das. Date el mérito que mereces.", "Tu constancia vale más que un día perfecto. Date el mérito que mereces.", "Cada error es una oportunidad para aprender. Date el mérito que mereces.", "También mereces descansar y disfrutar del camino. Date el mérito que mereces.", "Recuerda por qué empezaste. Date el mérito que mereces.", "Las grandes metas se construyen con pequeños pasos. Date el mérito que mereces.", "Cree en todo lo que eres capaz de conseguir. Date el mérito que mereces.", "Hoy también cuenta, aunque avances poquito. Date el mérito que mereces.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Date el mérito que mereces.", "Una pregunta más, una duda menos. Date el mérito que mereces.", "No te compares: sigue tu propio ritmo. Date el mérito que mereces.", "Celebra lo que ya has aprendido. Date el mérito que mereces.", "Los días difíciles también forman parte del camino. Date el mérito que mereces.", "Tienes mucho que ofrecer. Date el mérito que mereces.", "La paciencia también es parte del éxito. Date el mérito que mereces.", "Estoy contigo en cada paso de esta aventura. Date el mérito que mereces.", "Tu futuro merece todo este cariño y esfuerzo. Date el mérito que mereces.", "Equivocarse no borra lo que has avanzado. Date el mérito que mereces.", "Haz espacio para descansar sin culpa. Date el mérito que mereces.", "Cada repaso fortalece lo que sabes. Date el mérito que mereces.", "Que las dudas no te hagan olvidar tus capacidades. Date el mérito que mereces.", "Hoy es una nueva oportunidad para avanzar. Date el mérito que mereces.", "No necesitas hacerlo perfecto para hacerlo bien. Date el mérito que mereces.", "Tu dedicación es motivo de orgullo. Date el mérito que mereces.", "Poco a poco, estás construyendo tu futuro. Date el mérito que mereces.", "Ojalá nunca olvides lo mucho que vales. Date el mérito que mereces.", "Pase lo que pase, estoy a tu lado. Date el mérito que mereces.", "No hay prisa por demostrar nada a nadie. Date el mérito que mereces.", "Una pausa también puede ser productiva. Date el mérito que mereces.", "Tu plaza no se consigue en una sola tarde. Date el mérito que mereces.", "Hoy toca sumar, no compararse. Date el mérito que mereces.", "Me encanta verte perseguir tus sueños. Date el mérito que mereces.", "Hasta los días de pocas ganas cuentan. Date el mérito que mereces.", "El café no estudia por ti, pero acompaña. Date el mérito que mereces.", "Que ningún test te quite la sonrisa. Date el mérito que mereces.", "Tu bienestar importa más que cualquier nota. Date el mérito que mereces.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Te quiero en los días buenos y en los difíciles.", "Confía en ti tanto como yo confío en ti. Te quiero en los días buenos y en los difíciles.", "Un día más de estudio, un paso más hacia tu plaza. Te quiero en los días buenos y en los difíciles.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Te quiero en los días buenos y en los difíciles.", "Estoy orgullosa de cada paso que das. Te quiero en los días buenos y en los difíciles.", "Tu constancia vale más que un día perfecto. Te quiero en los días buenos y en los difíciles.", "Cada error es una oportunidad para aprender. Te quiero en los días buenos y en los difíciles.", "También mereces descansar y disfrutar del camino. Te quiero en los días buenos y en los difíciles.", "Recuerda por qué empezaste. Te quiero en los días buenos y en los difíciles.", "Las grandes metas se construyen con pequeños pasos. Te quiero en los días buenos y en los difíciles.", "Cree en todo lo que eres capaz de conseguir. Te quiero en los días buenos y en los difíciles.", "Hoy también cuenta, aunque avances poquito. Te quiero en los días buenos y en los difíciles.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Te quiero en los días buenos y en los difíciles.", "Una pregunta más, una duda menos. Te quiero en los días buenos y en los difíciles.", "No te compares: sigue tu propio ritmo. Te quiero en los días buenos y en los difíciles.", "Celebra lo que ya has aprendido. Te quiero en los días buenos y en los difíciles.", "Los días difíciles también forman parte del camino. Te quiero en los días buenos y en los difíciles.", "Tienes mucho que ofrecer. Te quiero en los días buenos y en los difíciles.", "La paciencia también es parte del éxito. Te quiero en los días buenos y en los difíciles.", "Estoy contigo en cada paso de esta aventura. Te quiero en los días buenos y en los difíciles.", "Tu futuro merece todo este cariño y esfuerzo. Te quiero en los días buenos y en los difíciles.", "Equivocarse no borra lo que has avanzado. Te quiero en los días buenos y en los difíciles.", "Haz espacio para descansar sin culpa. Te quiero en los días buenos y en los difíciles.", "Cada repaso fortalece lo que sabes. Te quiero en los días buenos y en los difíciles.", "Que las dudas no te hagan olvidar tus capacidades. Te quiero en los días buenos y en los difíciles.", "Hoy es una nueva oportunidad para avanzar. Te quiero en los días buenos y en los difíciles.", "No necesitas hacerlo perfecto para hacerlo bien. Te quiero en los días buenos y en los difíciles.", "Tu dedicación es motivo de orgullo. Te quiero en los días buenos y en los difíciles.", "Poco a poco, estás construyendo tu futuro. Te quiero en los días buenos y en los difíciles.", "Ojalá nunca olvides lo mucho que vales. Te quiero en los días buenos y en los difíciles.", "Pase lo que pase, estoy a tu lado. Te quiero en los días buenos y en los difíciles.", "No hay prisa por demostrar nada a nadie. Te quiero en los días buenos y en los difíciles.", "Una pausa también puede ser productiva. Te quiero en los días buenos y en los difíciles.", "Tu plaza no se consigue en una sola tarde. Te quiero en los días buenos y en los difíciles.", "Hoy toca sumar, no compararse. Te quiero en los días buenos y en los difíciles.", "Me encanta verte perseguir tus sueños. Te quiero en los días buenos y en los difíciles.", "Hasta los días de pocas ganas cuentan. Te quiero en los días buenos y en los difíciles.", "El café no estudia por ti, pero acompaña. Te quiero en los días buenos y en los difíciles.", "Que ningún test te quite la sonrisa. Te quiero en los días buenos y en los difíciles.", "Tu bienestar importa más que cualquier nota. Te quiero en los días buenos y en los difíciles.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Respira y sigue a tu ritmo.", "Confía en ti tanto como yo confío en ti. Respira y sigue a tu ritmo.", "Un día más de estudio, un paso más hacia tu plaza. Respira y sigue a tu ritmo.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Respira y sigue a tu ritmo.", "Estoy orgullosa de cada paso que das. Respira y sigue a tu ritmo.", "Tu constancia vale más que un día perfecto. Respira y sigue a tu ritmo.", "Cada error es una oportunidad para aprender. Respira y sigue a tu ritmo.", "También mereces descansar y disfrutar del camino. Respira y sigue a tu ritmo.", "Recuerda por qué empezaste. Respira y sigue a tu ritmo.", "Las grandes metas se construyen con pequeños pasos. Respira y sigue a tu ritmo.", "Cree en todo lo que eres capaz de conseguir. Respira y sigue a tu ritmo.", "Hoy también cuenta, aunque avances poquito. Respira y sigue a tu ritmo.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Respira y sigue a tu ritmo.", "Una pregunta más, una duda menos. Respira y sigue a tu ritmo.", "No te compares: sigue tu propio ritmo. Respira y sigue a tu ritmo.", "Celebra lo que ya has aprendido. Respira y sigue a tu ritmo.", "Los días difíciles también forman parte del camino. Respira y sigue a tu ritmo.", "Tienes mucho que ofrecer. Respira y sigue a tu ritmo.", "La paciencia también es parte del éxito. Respira y sigue a tu ritmo.", "Estoy contigo en cada paso de esta aventura. Respira y sigue a tu ritmo.", "Tu futuro merece todo este cariño y esfuerzo. Respira y sigue a tu ritmo.", "Equivocarse no borra lo que has avanzado. Respira y sigue a tu ritmo.", "Haz espacio para descansar sin culpa. Respira y sigue a tu ritmo.", "Cada repaso fortalece lo que sabes. Respira y sigue a tu ritmo.", "Que las dudas no te hagan olvidar tus capacidades. Respira y sigue a tu ritmo.", "Hoy es una nueva oportunidad para avanzar. Respira y sigue a tu ritmo.", "No necesitas hacerlo perfecto para hacerlo bien. Respira y sigue a tu ritmo.", "Tu dedicación es motivo de orgullo. Respira y sigue a tu ritmo.", "Poco a poco, estás construyendo tu futuro. Respira y sigue a tu ritmo.", "Ojalá nunca olvides lo mucho que vales. Respira y sigue a tu ritmo.", "Pase lo que pase, estoy a tu lado. Respira y sigue a tu ritmo.", "No hay prisa por demostrar nada a nadie. Respira y sigue a tu ritmo.", "Una pausa también puede ser productiva. Respira y sigue a tu ritmo.", "Tu plaza no se consigue en una sola tarde. Respira y sigue a tu ritmo.", "Hoy toca sumar, no compararse. Respira y sigue a tu ritmo.", "Me encanta verte perseguir tus sueños. Respira y sigue a tu ritmo.", "Hasta los días de pocas ganas cuentan. Respira y sigue a tu ritmo.", "El café no estudia por ti, pero acompaña. Respira y sigue a tu ritmo.", "Que ningún test te quite la sonrisa. Respira y sigue a tu ritmo.", "Tu bienestar importa más que cualquier nota. Respira y sigue a tu ritmo.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. No olvides cuidarte.", "Confía en ti tanto como yo confío en ti. No olvides cuidarte.", "Un día más de estudio, un paso más hacia tu plaza. No olvides cuidarte.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. No olvides cuidarte.", "Estoy orgullosa de cada paso que das. No olvides cuidarte.", "Tu constancia vale más que un día perfecto. No olvides cuidarte.", "Cada error es una oportunidad para aprender. No olvides cuidarte.", "También mereces descansar y disfrutar del camino. No olvides cuidarte.", "Recuerda por qué empezaste. No olvides cuidarte.", "Las grandes metas se construyen con pequeños pasos. No olvides cuidarte.", "Cree en todo lo que eres capaz de conseguir. No olvides cuidarte.", "Hoy también cuenta, aunque avances poquito. No olvides cuidarte.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. No olvides cuidarte.", "Una pregunta más, una duda menos. No olvides cuidarte.", "No te compares: sigue tu propio ritmo. No olvides cuidarte.", "Celebra lo que ya has aprendido. No olvides cuidarte.", "Los días difíciles también forman parte del camino. No olvides cuidarte.", "Tienes mucho que ofrecer. No olvides cuidarte.", "La paciencia también es parte del éxito. No olvides cuidarte.", "Estoy contigo en cada paso de esta aventura. No olvides cuidarte.", "Tu futuro merece todo este cariño y esfuerzo. No olvides cuidarte.", "Equivocarse no borra lo que has avanzado. No olvides cuidarte.", "Haz espacio para descansar sin culpa. No olvides cuidarte.", "Cada repaso fortalece lo que sabes. No olvides cuidarte.", "Que las dudas no te hagan olvidar tus capacidades. No olvides cuidarte.", "Hoy es una nueva oportunidad para avanzar. No olvides cuidarte.", "No necesitas hacerlo perfecto para hacerlo bien. No olvides cuidarte.", "Tu dedicación es motivo de orgullo. No olvides cuidarte.", "Poco a poco, estás construyendo tu futuro. No olvides cuidarte.", "Ojalá nunca olvides lo mucho que vales. No olvides cuidarte.", "Pase lo que pase, estoy a tu lado. No olvides cuidarte.", "No hay prisa por demostrar nada a nadie. No olvides cuidarte.", "Una pausa también puede ser productiva. No olvides cuidarte.", "Tu plaza no se consigue en una sola tarde. No olvides cuidarte.", "Hoy toca sumar, no compararse. No olvides cuidarte.", "Me encanta verte perseguir tus sueños. No olvides cuidarte.", "Hasta los días de pocas ganas cuentan. No olvides cuidarte.", "El café no estudia por ti, pero acompaña. No olvides cuidarte.", "Que ningún test te quite la sonrisa. No olvides cuidarte.", "Tu bienestar importa más que cualquier nota. No olvides cuidarte.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Aquí tienes un poquito de mi cariño.", "Confía en ti tanto como yo confío en ti. Aquí tienes un poquito de mi cariño.", "Un día más de estudio, un paso más hacia tu plaza. Aquí tienes un poquito de mi cariño.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Aquí tienes un poquito de mi cariño.", "Estoy orgullosa de cada paso que das. Aquí tienes un poquito de mi cariño.", "Tu constancia vale más que un día perfecto. Aquí tienes un poquito de mi cariño.", "Cada error es una oportunidad para aprender. Aquí tienes un poquito de mi cariño.", "También mereces descansar y disfrutar del camino. Aquí tienes un poquito de mi cariño.", "Recuerda por qué empezaste. Aquí tienes un poquito de mi cariño.", "Las grandes metas se construyen con pequeños pasos. Aquí tienes un poquito de mi cariño.", "Cree en todo lo que eres capaz de conseguir. Aquí tienes un poquito de mi cariño.", "Hoy también cuenta, aunque avances poquito. Aquí tienes un poquito de mi cariño.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Aquí tienes un poquito de mi cariño.", "Una pregunta más, una duda menos. Aquí tienes un poquito de mi cariño.", "No te compares: sigue tu propio ritmo. Aquí tienes un poquito de mi cariño.", "Celebra lo que ya has aprendido. Aquí tienes un poquito de mi cariño.", "Los días difíciles también forman parte del camino. Aquí tienes un poquito de mi cariño.", "Tienes mucho que ofrecer. Aquí tienes un poquito de mi cariño.", "La paciencia también es parte del éxito. Aquí tienes un poquito de mi cariño.", "Estoy contigo en cada paso de esta aventura. Aquí tienes un poquito de mi cariño.", "Tu futuro merece todo este cariño y esfuerzo. Aquí tienes un poquito de mi cariño.", "Equivocarse no borra lo que has avanzado. Aquí tienes un poquito de mi cariño.", "Haz espacio para descansar sin culpa. Aquí tienes un poquito de mi cariño.", "Cada repaso fortalece lo que sabes. Aquí tienes un poquito de mi cariño.", "Que las dudas no te hagan olvidar tus capacidades. Aquí tienes un poquito de mi cariño.", "Hoy es una nueva oportunidad para avanzar. Aquí tienes un poquito de mi cariño.", "No necesitas hacerlo perfecto para hacerlo bien. Aquí tienes un poquito de mi cariño.", "Tu dedicación es motivo de orgullo. Aquí tienes un poquito de mi cariño.", "Poco a poco, estás construyendo tu futuro. Aquí tienes un poquito de mi cariño.", "Ojalá nunca olvides lo mucho que vales. Aquí tienes un poquito de mi cariño.", "Pase lo que pase, estoy a tu lado. Aquí tienes un poquito de mi cariño.", "No hay prisa por demostrar nada a nadie. Aquí tienes un poquito de mi cariño.", "Una pausa también puede ser productiva. Aquí tienes un poquito de mi cariño.", "Tu plaza no se consigue en una sola tarde. Aquí tienes un poquito de mi cariño.", "Hoy toca sumar, no compararse. Aquí tienes un poquito de mi cariño.", "Me encanta verte perseguir tus sueños. Aquí tienes un poquito de mi cariño.", "Hasta los días de pocas ganas cuentan. Aquí tienes un poquito de mi cariño.", "El café no estudia por ti, pero acompaña. Aquí tienes un poquito de mi cariño.", "Que ningún test te quite la sonrisa. Aquí tienes un poquito de mi cariño.", "Tu bienestar importa más que cualquier nota. Aquí tienes un poquito de mi cariño.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Mañana será otra oportunidad.", "Confía en ti tanto como yo confío en ti. Mañana será otra oportunidad.", "Un día más de estudio, un paso más hacia tu plaza. Mañana será otra oportunidad.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Mañana será otra oportunidad.", "Estoy orgullosa de cada paso que das. Mañana será otra oportunidad.", "Tu constancia vale más que un día perfecto. Mañana será otra oportunidad.", "Cada error es una oportunidad para aprender. Mañana será otra oportunidad.", "También mereces descansar y disfrutar del camino. Mañana será otra oportunidad.", "Recuerda por qué empezaste. Mañana será otra oportunidad.", "Las grandes metas se construyen con pequeños pasos. Mañana será otra oportunidad.", "Cree en todo lo que eres capaz de conseguir. Mañana será otra oportunidad.", "Hoy también cuenta, aunque avances poquito. Mañana será otra oportunidad.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Mañana será otra oportunidad.", "Una pregunta más, una duda menos. Mañana será otra oportunidad.", "No te compares: sigue tu propio ritmo. Mañana será otra oportunidad.", "Celebra lo que ya has aprendido. Mañana será otra oportunidad.", "Los días difíciles también forman parte del camino. Mañana será otra oportunidad.", "Tienes mucho que ofrecer. Mañana será otra oportunidad.", "La paciencia también es parte del éxito. Mañana será otra oportunidad.", "Estoy contigo en cada paso de esta aventura. Mañana será otra oportunidad.", "Tu futuro merece todo este cariño y esfuerzo. Mañana será otra oportunidad.", "Equivocarse no borra lo que has avanzado. Mañana será otra oportunidad.", "Haz espacio para descansar sin culpa. Mañana será otra oportunidad.", "Cada repaso fortalece lo que sabes. Mañana será otra oportunidad.", "Que las dudas no te hagan olvidar tus capacidades. Mañana será otra oportunidad.", "Hoy es una nueva oportunidad para avanzar. Mañana será otra oportunidad.", "No necesitas hacerlo perfecto para hacerlo bien. Mañana será otra oportunidad.", "Tu dedicación es motivo de orgullo. Mañana será otra oportunidad.", "Poco a poco, estás construyendo tu futuro. Mañana será otra oportunidad.", "Ojalá nunca olvides lo mucho que vales. Mañana será otra oportunidad.", "Pase lo que pase, estoy a tu lado. Mañana será otra oportunidad.", "No hay prisa por demostrar nada a nadie. Mañana será otra oportunidad.", "Una pausa también puede ser productiva. Mañana será otra oportunidad.", "Tu plaza no se consigue en una sola tarde. Mañana será otra oportunidad.", "Hoy toca sumar, no compararse. Mañana será otra oportunidad.", "Me encanta verte perseguir tus sueños. Mañana será otra oportunidad.", "Hasta los días de pocas ganas cuentan. Mañana será otra oportunidad.", "El café no estudia por ti, pero acompaña. Mañana será otra oportunidad.", "Que ningún test te quite la sonrisa. Mañana será otra oportunidad.", "Tu bienestar importa más que cualquier nota. Mañana será otra oportunidad.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Celebra cada avance.", "Confía en ti tanto como yo confío en ti. Celebra cada avance.", "Un día más de estudio, un paso más hacia tu plaza. Celebra cada avance.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Celebra cada avance.", "Estoy orgullosa de cada paso que das. Celebra cada avance.", "Tu constancia vale más que un día perfecto. Celebra cada avance.", "Cada error es una oportunidad para aprender. Celebra cada avance.", "También mereces descansar y disfrutar del camino. Celebra cada avance.", "Recuerda por qué empezaste. Celebra cada avance.", "Las grandes metas se construyen con pequeños pasos. Celebra cada avance.", "Cree en todo lo que eres capaz de conseguir. Celebra cada avance.", "Hoy también cuenta, aunque avances poquito. Celebra cada avance.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Celebra cada avance.", "Una pregunta más, una duda menos. Celebra cada avance.", "No te compares: sigue tu propio ritmo. Celebra cada avance.", "Celebra lo que ya has aprendido. Celebra cada avance.", "Los días difíciles también forman parte del camino. Celebra cada avance.", "Tienes mucho que ofrecer. Celebra cada avance.", "La paciencia también es parte del éxito. Celebra cada avance.", "Estoy contigo en cada paso de esta aventura. Celebra cada avance.", "Tu futuro merece todo este cariño y esfuerzo. Celebra cada avance.", "Equivocarse no borra lo que has avanzado. Celebra cada avance.", "Haz espacio para descansar sin culpa. Celebra cada avance.", "Cada repaso fortalece lo que sabes. Celebra cada avance.", "Que las dudas no te hagan olvidar tus capacidades. Celebra cada avance.", "Hoy es una nueva oportunidad para avanzar. Celebra cada avance.", "No necesitas hacerlo perfecto para hacerlo bien. Celebra cada avance.", "Tu dedicación es motivo de orgullo. Celebra cada avance.", "Poco a poco, estás construyendo tu futuro. Celebra cada avance.", "Ojalá nunca olvides lo mucho que vales. Celebra cada avance.", "Pase lo que pase, estoy a tu lado. Celebra cada avance.", "No hay prisa por demostrar nada a nadie. Celebra cada avance.", "Una pausa también puede ser productiva. Celebra cada avance.", "Tu plaza no se consigue en una sola tarde. Celebra cada avance.", "Hoy toca sumar, no compararse. Celebra cada avance.", "Me encanta verte perseguir tus sueños. Celebra cada avance.", "Hasta los días de pocas ganas cuentan. Celebra cada avance.", "El café no estudia por ti, pero acompaña. Celebra cada avance.", "Que ningún test te quite la sonrisa. Celebra cada avance.", "Tu bienestar importa más que cualquier nota. Celebra cada avance.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Cuenta conmigo.", "Confía en ti tanto como yo confío en ti. Cuenta conmigo.", "Un día más de estudio, un paso más hacia tu plaza. Cuenta conmigo.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Cuenta conmigo.", "Estoy orgullosa de cada paso que das. Cuenta conmigo.", "Tu constancia vale más que un día perfecto. Cuenta conmigo.", "Cada error es una oportunidad para aprender. Cuenta conmigo.", "También mereces descansar y disfrutar del camino. Cuenta conmigo.", "Recuerda por qué empezaste. Cuenta conmigo.", "Las grandes metas se construyen con pequeños pasos. Cuenta conmigo.", "Cree en todo lo que eres capaz de conseguir. Cuenta conmigo.", "Hoy también cuenta, aunque avances poquito. Cuenta conmigo.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Cuenta conmigo.", "Una pregunta más, una duda menos. Cuenta conmigo.", "No te compares: sigue tu propio ritmo. Cuenta conmigo.", "Celebra lo que ya has aprendido. Cuenta conmigo.", "Los días difíciles también forman parte del camino. Cuenta conmigo.", "Tienes mucho que ofrecer. Cuenta conmigo.", "La paciencia también es parte del éxito. Cuenta conmigo.", "Estoy contigo en cada paso de esta aventura. Cuenta conmigo.", "Tu futuro merece todo este cariño y esfuerzo. Cuenta conmigo.", "Equivocarse no borra lo que has avanzado. Cuenta conmigo.", "Haz espacio para descansar sin culpa. Cuenta conmigo.", "Cada repaso fortalece lo que sabes. Cuenta conmigo.", "Que las dudas no te hagan olvidar tus capacidades. Cuenta conmigo.", "Hoy es una nueva oportunidad para avanzar. Cuenta conmigo.", "No necesitas hacerlo perfecto para hacerlo bien. Cuenta conmigo.", "Tu dedicación es motivo de orgullo. Cuenta conmigo.", "Poco a poco, estás construyendo tu futuro. Cuenta conmigo.", "Ojalá nunca olvides lo mucho que vales. Cuenta conmigo.", "Pase lo que pase, estoy a tu lado. Cuenta conmigo.", "No hay prisa por demostrar nada a nadie. Cuenta conmigo.", "Una pausa también puede ser productiva. Cuenta conmigo.", "Tu plaza no se consigue en una sola tarde. Cuenta conmigo.", "Hoy toca sumar, no compararse. Cuenta conmigo.", "Me encanta verte perseguir tus sueños. Cuenta conmigo.", "Hasta los días de pocas ganas cuentan. Cuenta conmigo.", "El café no estudia por ti, pero acompaña. Cuenta conmigo.", "Que ningún test te quite la sonrisa. Cuenta conmigo.", "Tu bienestar importa más que cualquier nota. Cuenta conmigo.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Ojalá hoy encuentres motivos para sonreír.", "Confía en ti tanto como yo confío en ti. Ojalá hoy encuentres motivos para sonreír.", "Un día más de estudio, un paso más hacia tu plaza. Ojalá hoy encuentres motivos para sonreír.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Ojalá hoy encuentres motivos para sonreír.", "Estoy orgullosa de cada paso que das. Ojalá hoy encuentres motivos para sonreír.", "Tu constancia vale más que un día perfecto. Ojalá hoy encuentres motivos para sonreír.", "Cada error es una oportunidad para aprender. Ojalá hoy encuentres motivos para sonreír.", "También mereces descansar y disfrutar del camino. Ojalá hoy encuentres motivos para sonreír.", "Recuerda por qué empezaste. Ojalá hoy encuentres motivos para sonreír.", "Las grandes metas se construyen con pequeños pasos. Ojalá hoy encuentres motivos para sonreír.", "Cree en todo lo que eres capaz de conseguir. Ojalá hoy encuentres motivos para sonreír.", "Hoy también cuenta, aunque avances poquito. Ojalá hoy encuentres motivos para sonreír.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Ojalá hoy encuentres motivos para sonreír.", "Una pregunta más, una duda menos. Ojalá hoy encuentres motivos para sonreír.", "No te compares: sigue tu propio ritmo. Ojalá hoy encuentres motivos para sonreír.", "Celebra lo que ya has aprendido. Ojalá hoy encuentres motivos para sonreír.", "Los días difíciles también forman parte del camino. Ojalá hoy encuentres motivos para sonreír.", "Tienes mucho que ofrecer. Ojalá hoy encuentres motivos para sonreír.", "La paciencia también es parte del éxito. Ojalá hoy encuentres motivos para sonreír.", "Estoy contigo en cada paso de esta aventura. Ojalá hoy encuentres motivos para sonreír.", "Tu futuro merece todo este cariño y esfuerzo. Ojalá hoy encuentres motivos para sonreír.", "Equivocarse no borra lo que has avanzado. Ojalá hoy encuentres motivos para sonreír.", "Haz espacio para descansar sin culpa. Ojalá hoy encuentres motivos para sonreír.", "Cada repaso fortalece lo que sabes. Ojalá hoy encuentres motivos para sonreír.", "Que las dudas no te hagan olvidar tus capacidades. Ojalá hoy encuentres motivos para sonreír.", "Hoy es una nueva oportunidad para avanzar. Ojalá hoy encuentres motivos para sonreír.", "No necesitas hacerlo perfecto para hacerlo bien. Ojalá hoy encuentres motivos para sonreír.", "Tu dedicación es motivo de orgullo. Ojalá hoy encuentres motivos para sonreír.", "Poco a poco, estás construyendo tu futuro. Ojalá hoy encuentres motivos para sonreír.", "Ojalá nunca olvides lo mucho que vales. Ojalá hoy encuentres motivos para sonreír.", "Pase lo que pase, estoy a tu lado. Ojalá hoy encuentres motivos para sonreír.", "No hay prisa por demostrar nada a nadie. Ojalá hoy encuentres motivos para sonreír.", "Una pausa también puede ser productiva. Ojalá hoy encuentres motivos para sonreír.", "Tu plaza no se consigue en una sola tarde. Ojalá hoy encuentres motivos para sonreír.", "Hoy toca sumar, no compararse. Ojalá hoy encuentres motivos para sonreír.", "Me encanta verte perseguir tus sueños. Ojalá hoy encuentres motivos para sonreír.", "Hasta los días de pocas ganas cuentan. Ojalá hoy encuentres motivos para sonreír.", "El café no estudia por ti, pero acompaña. Ojalá hoy encuentres motivos para sonreír.", "Que ningún test te quite la sonrisa. Ojalá hoy encuentres motivos para sonreír.", "Tu bienestar importa más que cualquier nota. Ojalá hoy encuentres motivos para sonreír.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. No necesitas demostrarme nada.", "Confía en ti tanto como yo confío en ti. No necesitas demostrarme nada.", "Un día más de estudio, un paso más hacia tu plaza. No necesitas demostrarme nada.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. No necesitas demostrarme nada.", "Estoy orgullosa de cada paso que das. No necesitas demostrarme nada.", "Tu constancia vale más que un día perfecto. No necesitas demostrarme nada.", "Cada error es una oportunidad para aprender. No necesitas demostrarme nada.", "También mereces descansar y disfrutar del camino. No necesitas demostrarme nada.", "Recuerda por qué empezaste. No necesitas demostrarme nada.", "Las grandes metas se construyen con pequeños pasos. No necesitas demostrarme nada.", "Cree en todo lo que eres capaz de conseguir. No necesitas demostrarme nada.", "Hoy también cuenta, aunque avances poquito. No necesitas demostrarme nada.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. No necesitas demostrarme nada.", "Una pregunta más, una duda menos. No necesitas demostrarme nada.", "No te compares: sigue tu propio ritmo. No necesitas demostrarme nada.", "Celebra lo que ya has aprendido. No necesitas demostrarme nada.", "Los días difíciles también forman parte del camino. No necesitas demostrarme nada.", "Tienes mucho que ofrecer. No necesitas demostrarme nada.", "La paciencia también es parte del éxito. No necesitas demostrarme nada.", "Estoy contigo en cada paso de esta aventura. No necesitas demostrarme nada.", "Tu futuro merece todo este cariño y esfuerzo. No necesitas demostrarme nada.", "Equivocarse no borra lo que has avanzado. No necesitas demostrarme nada.", "Haz espacio para descansar sin culpa. No necesitas demostrarme nada.", "Cada repaso fortalece lo que sabes. No necesitas demostrarme nada.", "Que las dudas no te hagan olvidar tus capacidades. No necesitas demostrarme nada.", "Hoy es una nueva oportunidad para avanzar. No necesitas demostrarme nada.", "No necesitas hacerlo perfecto para hacerlo bien. No necesitas demostrarme nada.", "Tu dedicación es motivo de orgullo. No necesitas demostrarme nada.", "Poco a poco, estás construyendo tu futuro. No necesitas demostrarme nada.", "Ojalá nunca olvides lo mucho que vales. No necesitas demostrarme nada.", "Pase lo que pase, estoy a tu lado. No necesitas demostrarme nada.", "No hay prisa por demostrar nada a nadie. No necesitas demostrarme nada.", "Una pausa también puede ser productiva. No necesitas demostrarme nada.", "Tu plaza no se consigue en una sola tarde. No necesitas demostrarme nada.", "Hoy toca sumar, no compararse. No necesitas demostrarme nada.", "Me encanta verte perseguir tus sueños. No necesitas demostrarme nada.", "Hasta los días de pocas ganas cuentan. No necesitas demostrarme nada.", "El café no estudia por ti, pero acompaña. No necesitas demostrarme nada.", "Que ningún test te quite la sonrisa. No necesitas demostrarme nada.", "Tu bienestar importa más que cualquier nota. No necesitas demostrarme nada.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Reserva un ratito para ti.", "Confía en ti tanto como yo confío en ti. Reserva un ratito para ti.", "Un día más de estudio, un paso más hacia tu plaza. Reserva un ratito para ti.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Reserva un ratito para ti.", "Estoy orgullosa de cada paso que das. Reserva un ratito para ti.", "Tu constancia vale más que un día perfecto. Reserva un ratito para ti.", "Cada error es una oportunidad para aprender. Reserva un ratito para ti.", "También mereces descansar y disfrutar del camino. Reserva un ratito para ti.", "Recuerda por qué empezaste. Reserva un ratito para ti.", "Las grandes metas se construyen con pequeños pasos. Reserva un ratito para ti.", "Cree en todo lo que eres capaz de conseguir. Reserva un ratito para ti.", "Hoy también cuenta, aunque avances poquito. Reserva un ratito para ti.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Reserva un ratito para ti.", "Una pregunta más, una duda menos. Reserva un ratito para ti.", "No te compares: sigue tu propio ritmo. Reserva un ratito para ti.", "Celebra lo que ya has aprendido. Reserva un ratito para ti.", "Los días difíciles también forman parte del camino. Reserva un ratito para ti.", "Tienes mucho que ofrecer. Reserva un ratito para ti.", "La paciencia también es parte del éxito. Reserva un ratito para ti.", "Estoy contigo en cada paso de esta aventura. Reserva un ratito para ti.", "Tu futuro merece todo este cariño y esfuerzo. Reserva un ratito para ti.", "Equivocarse no borra lo que has avanzado. Reserva un ratito para ti.", "Haz espacio para descansar sin culpa. Reserva un ratito para ti.", "Cada repaso fortalece lo que sabes. Reserva un ratito para ti.", "Que las dudas no te hagan olvidar tus capacidades. Reserva un ratito para ti.", "Hoy es una nueva oportunidad para avanzar. Reserva un ratito para ti.", "No necesitas hacerlo perfecto para hacerlo bien. Reserva un ratito para ti.", "Tu dedicación es motivo de orgullo. Reserva un ratito para ti.", "Poco a poco, estás construyendo tu futuro. Reserva un ratito para ti.", "Ojalá nunca olvides lo mucho que vales. Reserva un ratito para ti.", "Pase lo que pase, estoy a tu lado. Reserva un ratito para ti.", "No hay prisa por demostrar nada a nadie. Reserva un ratito para ti.", "Una pausa también puede ser productiva. Reserva un ratito para ti.", "Tu plaza no se consigue en una sola tarde. Reserva un ratito para ti.", "Hoy toca sumar, no compararse. Reserva un ratito para ti.", "Me encanta verte perseguir tus sueños. Reserva un ratito para ti.", "Hasta los días de pocas ganas cuentan. Reserva un ratito para ti.", "El café no estudia por ti, pero acompaña. Reserva un ratito para ti.", "Que ningún test te quite la sonrisa. Reserva un ratito para ti.", "Tu bienestar importa más que cualquier nota. Reserva un ratito para ti.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Me hace ilusión acompañarte.", "Confía en ti tanto como yo confío en ti. Me hace ilusión acompañarte.", "Un día más de estudio, un paso más hacia tu plaza. Me hace ilusión acompañarte.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Me hace ilusión acompañarte.", "Estoy orgullosa de cada paso que das. Me hace ilusión acompañarte.", "Tu constancia vale más que un día perfecto. Me hace ilusión acompañarte.", "Cada error es una oportunidad para aprender. Me hace ilusión acompañarte.", "También mereces descansar y disfrutar del camino. Me hace ilusión acompañarte.", "Recuerda por qué empezaste. Me hace ilusión acompañarte.", "Las grandes metas se construyen con pequeños pasos. Me hace ilusión acompañarte.", "Cree en todo lo que eres capaz de conseguir. Me hace ilusión acompañarte.", "Hoy también cuenta, aunque avances poquito. Me hace ilusión acompañarte.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Me hace ilusión acompañarte.", "Una pregunta más, una duda menos. Me hace ilusión acompañarte.", "No te compares: sigue tu propio ritmo. Me hace ilusión acompañarte.", "Celebra lo que ya has aprendido. Me hace ilusión acompañarte.", "Los días difíciles también forman parte del camino. Me hace ilusión acompañarte.", "Tienes mucho que ofrecer. Me hace ilusión acompañarte.", "La paciencia también es parte del éxito. Me hace ilusión acompañarte.", "Estoy contigo en cada paso de esta aventura. Me hace ilusión acompañarte.", "Tu futuro merece todo este cariño y esfuerzo. Me hace ilusión acompañarte.", "Equivocarse no borra lo que has avanzado. Me hace ilusión acompañarte.", "Haz espacio para descansar sin culpa. Me hace ilusión acompañarte.", "Cada repaso fortalece lo que sabes. Me hace ilusión acompañarte.", "Que las dudas no te hagan olvidar tus capacidades. Me hace ilusión acompañarte.", "Hoy es una nueva oportunidad para avanzar. Me hace ilusión acompañarte.", "No necesitas hacerlo perfecto para hacerlo bien. Me hace ilusión acompañarte.", "Tu dedicación es motivo de orgullo. Me hace ilusión acompañarte.", "Poco a poco, estás construyendo tu futuro. Me hace ilusión acompañarte.", "Ojalá nunca olvides lo mucho que vales. Me hace ilusión acompañarte.", "Pase lo que pase, estoy a tu lado. Me hace ilusión acompañarte.", "No hay prisa por demostrar nada a nadie. Me hace ilusión acompañarte.", "Una pausa también puede ser productiva. Me hace ilusión acompañarte.", "Tu plaza no se consigue en una sola tarde. Me hace ilusión acompañarte.", "Hoy toca sumar, no compararse. Me hace ilusión acompañarte.", "Me encanta verte perseguir tus sueños. Me hace ilusión acompañarte.", "Hasta los días de pocas ganas cuentan. Me hace ilusión acompañarte.", "El café no estudia por ti, pero acompaña. Me hace ilusión acompañarte.", "Que ningún test te quite la sonrisa. Me hace ilusión acompañarte.", "Tu bienestar importa más que cualquier nota. Me hace ilusión acompañarte.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Que hoy no te falte la ilusión.", "Confía en ti tanto como yo confío en ti. Que hoy no te falte la ilusión.", "Un día más de estudio, un paso más hacia tu plaza. Que hoy no te falte la ilusión.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Que hoy no te falte la ilusión.", "Estoy orgullosa de cada paso que das. Que hoy no te falte la ilusión.", "Tu constancia vale más que un día perfecto. Que hoy no te falte la ilusión.", "Cada error es una oportunidad para aprender. Que hoy no te falte la ilusión.", "También mereces descansar y disfrutar del camino. Que hoy no te falte la ilusión.", "Recuerda por qué empezaste. Que hoy no te falte la ilusión.", "Las grandes metas se construyen con pequeños pasos. Que hoy no te falte la ilusión.", "Cree en todo lo que eres capaz de conseguir. Que hoy no te falte la ilusión.", "Hoy también cuenta, aunque avances poquito. Que hoy no te falte la ilusión.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Que hoy no te falte la ilusión.", "Una pregunta más, una duda menos. Que hoy no te falte la ilusión.", "No te compares: sigue tu propio ritmo. Que hoy no te falte la ilusión.", "Celebra lo que ya has aprendido. Que hoy no te falte la ilusión.", "Los días difíciles también forman parte del camino. Que hoy no te falte la ilusión.", "Tienes mucho que ofrecer. Que hoy no te falte la ilusión.", "La paciencia también es parte del éxito. Que hoy no te falte la ilusión.", "Estoy contigo en cada paso de esta aventura. Que hoy no te falte la ilusión.", "Tu futuro merece todo este cariño y esfuerzo. Que hoy no te falte la ilusión.", "Equivocarse no borra lo que has avanzado. Que hoy no te falte la ilusión.", "Haz espacio para descansar sin culpa. Que hoy no te falte la ilusión.", "Cada repaso fortalece lo que sabes. Que hoy no te falte la ilusión.", "Que las dudas no te hagan olvidar tus capacidades. Que hoy no te falte la ilusión.", "Hoy es una nueva oportunidad para avanzar. Que hoy no te falte la ilusión.", "No necesitas hacerlo perfecto para hacerlo bien. Que hoy no te falte la ilusión.", "Tu dedicación es motivo de orgullo. Que hoy no te falte la ilusión.", "Poco a poco, estás construyendo tu futuro. Que hoy no te falte la ilusión.", "Ojalá nunca olvides lo mucho que vales. Que hoy no te falte la ilusión.", "Pase lo que pase, estoy a tu lado. Que hoy no te falte la ilusión.", "No hay prisa por demostrar nada a nadie. Que hoy no te falte la ilusión.", "Una pausa también puede ser productiva. Que hoy no te falte la ilusión.", "Tu plaza no se consigue en una sola tarde. Que hoy no te falte la ilusión.", "Hoy toca sumar, no compararse. Que hoy no te falte la ilusión.", "Me encanta verte perseguir tus sueños. Que hoy no te falte la ilusión.", "Hasta los días de pocas ganas cuentan. Que hoy no te falte la ilusión.", "El café no estudia por ti, pero acompaña. Que hoy no te falte la ilusión.", "Que ningún test te quite la sonrisa. Que hoy no te falte la ilusión.", "Tu bienestar importa más que cualquier nota. Que hoy no te falte la ilusión.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Permítete aprender sin miedo.", "Confía en ti tanto como yo confío en ti. Permítete aprender sin miedo.", "Un día más de estudio, un paso más hacia tu plaza. Permítete aprender sin miedo.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Permítete aprender sin miedo.", "Estoy orgullosa de cada paso que das. Permítete aprender sin miedo.", "Tu constancia vale más que un día perfecto. Permítete aprender sin miedo.", "Cada error es una oportunidad para aprender. Permítete aprender sin miedo.", "También mereces descansar y disfrutar del camino. Permítete aprender sin miedo.", "Recuerda por qué empezaste. Permítete aprender sin miedo.", "Las grandes metas se construyen con pequeños pasos. Permítete aprender sin miedo.", "Cree en todo lo que eres capaz de conseguir. Permítete aprender sin miedo.", "Hoy también cuenta, aunque avances poquito. Permítete aprender sin miedo.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Permítete aprender sin miedo.", "Una pregunta más, una duda menos. Permítete aprender sin miedo.", "No te compares: sigue tu propio ritmo. Permítete aprender sin miedo.", "Celebra lo que ya has aprendido. Permítete aprender sin miedo.", "Los días difíciles también forman parte del camino. Permítete aprender sin miedo.", "Tienes mucho que ofrecer. Permítete aprender sin miedo.", "La paciencia también es parte del éxito. Permítete aprender sin miedo.", "Estoy contigo en cada paso de esta aventura. Permítete aprender sin miedo.", "Tu futuro merece todo este cariño y esfuerzo. Permítete aprender sin miedo.", "Equivocarse no borra lo que has avanzado. Permítete aprender sin miedo.", "Haz espacio para descansar sin culpa. Permítete aprender sin miedo.", "Cada repaso fortalece lo que sabes. Permítete aprender sin miedo.", "Que las dudas no te hagan olvidar tus capacidades. Permítete aprender sin miedo.", "Hoy es una nueva oportunidad para avanzar. Permítete aprender sin miedo.", "No necesitas hacerlo perfecto para hacerlo bien. Permítete aprender sin miedo.", "Tu dedicación es motivo de orgullo. Permítete aprender sin miedo.", "Poco a poco, estás construyendo tu futuro. Permítete aprender sin miedo.", "Ojalá nunca olvides lo mucho que vales. Permítete aprender sin miedo.", "Pase lo que pase, estoy a tu lado. Permítete aprender sin miedo.", "No hay prisa por demostrar nada a nadie. Permítete aprender sin miedo.", "Una pausa también puede ser productiva. Permítete aprender sin miedo.", "Tu plaza no se consigue en una sola tarde. Permítete aprender sin miedo.", "Hoy toca sumar, no compararse. Permítete aprender sin miedo.", "Me encanta verte perseguir tus sueños. Permítete aprender sin miedo.", "Hasta los días de pocas ganas cuentan. Permítete aprender sin miedo.", "El café no estudia por ti, pero acompaña. Permítete aprender sin miedo.", "Que ningún test te quite la sonrisa. Permítete aprender sin miedo.", "Tu bienestar importa más que cualquier nota. Permítete aprender sin miedo.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Un abrazo y a por el día.", "Confía en ti tanto como yo confío en ti. Un abrazo y a por el día.", "Un día más de estudio, un paso más hacia tu plaza. Un abrazo y a por el día.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Un abrazo y a por el día.", "Estoy orgullosa de cada paso que das. Un abrazo y a por el día.", "Tu constancia vale más que un día perfecto. Un abrazo y a por el día.", "Cada error es una oportunidad para aprender. Un abrazo y a por el día.", "También mereces descansar y disfrutar del camino. Un abrazo y a por el día.", "Recuerda por qué empezaste. Un abrazo y a por el día.", "Las grandes metas se construyen con pequeños pasos. Un abrazo y a por el día.", "Cree en todo lo que eres capaz de conseguir. Un abrazo y a por el día.", "Hoy también cuenta, aunque avances poquito. Un abrazo y a por el día.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Un abrazo y a por el día.", "Una pregunta más, una duda menos. Un abrazo y a por el día.", "No te compares: sigue tu propio ritmo. Un abrazo y a por el día.", "Celebra lo que ya has aprendido. Un abrazo y a por el día.", "Los días difíciles también forman parte del camino. Un abrazo y a por el día.", "Tienes mucho que ofrecer. Un abrazo y a por el día.", "La paciencia también es parte del éxito. Un abrazo y a por el día.", "Estoy contigo en cada paso de esta aventura. Un abrazo y a por el día.", "Tu futuro merece todo este cariño y esfuerzo. Un abrazo y a por el día.", "Equivocarse no borra lo que has avanzado. Un abrazo y a por el día.", "Haz espacio para descansar sin culpa. Un abrazo y a por el día.", "Cada repaso fortalece lo que sabes. Un abrazo y a por el día.", "Que las dudas no te hagan olvidar tus capacidades. Un abrazo y a por el día.", "Hoy es una nueva oportunidad para avanzar. Un abrazo y a por el día.", "No necesitas hacerlo perfecto para hacerlo bien. Un abrazo y a por el día.", "Tu dedicación es motivo de orgullo. Un abrazo y a por el día.", "Poco a poco, estás construyendo tu futuro. Un abrazo y a por el día.", "Ojalá nunca olvides lo mucho que vales. Un abrazo y a por el día.", "Pase lo que pase, estoy a tu lado. Un abrazo y a por el día.", "No hay prisa por demostrar nada a nadie. Un abrazo y a por el día.", "Una pausa también puede ser productiva. Un abrazo y a por el día.", "Tu plaza no se consigue en una sola tarde. Un abrazo y a por el día.", "Hoy toca sumar, no compararse. Un abrazo y a por el día.", "Me encanta verte perseguir tus sueños. Un abrazo y a por el día.", "Hasta los días de pocas ganas cuentan. Un abrazo y a por el día.", "El café no estudia por ti, pero acompaña. Un abrazo y a por el día.", "Que ningún test te quite la sonrisa. Un abrazo y a por el día.", "Tu bienestar importa más que cualquier nota. Un abrazo y a por el día.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Recuerda que descansar también cuenta.", "Confía en ti tanto como yo confío en ti. Recuerda que descansar también cuenta.", "Un día más de estudio, un paso más hacia tu plaza. Recuerda que descansar también cuenta.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Recuerda que descansar también cuenta.", "Estoy orgullosa de cada paso que das. Recuerda que descansar también cuenta.", "Tu constancia vale más que un día perfecto. Recuerda que descansar también cuenta.", "Cada error es una oportunidad para aprender. Recuerda que descansar también cuenta.", "También mereces descansar y disfrutar del camino. Recuerda que descansar también cuenta.", "Recuerda por qué empezaste. Recuerda que descansar también cuenta.", "Las grandes metas se construyen con pequeños pasos. Recuerda que descansar también cuenta.", "Cree en todo lo que eres capaz de conseguir. Recuerda que descansar también cuenta.", "Hoy también cuenta, aunque avances poquito. Recuerda que descansar también cuenta.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Recuerda que descansar también cuenta.", "Una pregunta más, una duda menos. Recuerda que descansar también cuenta.", "No te compares: sigue tu propio ritmo. Recuerda que descansar también cuenta.", "Celebra lo que ya has aprendido. Recuerda que descansar también cuenta.", "Los días difíciles también forman parte del camino. Recuerda que descansar también cuenta.", "Tienes mucho que ofrecer. Recuerda que descansar también cuenta.", "La paciencia también es parte del éxito. Recuerda que descansar también cuenta.", "Estoy contigo en cada paso de esta aventura. Recuerda que descansar también cuenta.", "Tu futuro merece todo este cariño y esfuerzo. Recuerda que descansar también cuenta.", "Equivocarse no borra lo que has avanzado. Recuerda que descansar también cuenta.", "Haz espacio para descansar sin culpa. Recuerda que descansar también cuenta.", "Cada repaso fortalece lo que sabes. Recuerda que descansar también cuenta.", "Que las dudas no te hagan olvidar tus capacidades. Recuerda que descansar también cuenta.", "Hoy es una nueva oportunidad para avanzar. Recuerda que descansar también cuenta.", "No necesitas hacerlo perfecto para hacerlo bien. Recuerda que descansar también cuenta.", "Tu dedicación es motivo de orgullo. Recuerda que descansar también cuenta.", "Poco a poco, estás construyendo tu futuro. Recuerda que descansar también cuenta.", "Ojalá nunca olvides lo mucho que vales. Recuerda que descansar también cuenta.", "Pase lo que pase, estoy a tu lado. Recuerda que descansar también cuenta.", "No hay prisa por demostrar nada a nadie. Recuerda que descansar también cuenta.", "Una pausa también puede ser productiva. Recuerda que descansar también cuenta.", "Tu plaza no se consigue en una sola tarde. Recuerda que descansar también cuenta.", "Hoy toca sumar, no compararse. Recuerda que descansar también cuenta.", "Me encanta verte perseguir tus sueños. Recuerda que descansar también cuenta.", "Hasta los días de pocas ganas cuentan. Recuerda que descansar también cuenta.", "El café no estudia por ti, pero acompaña. Recuerda que descansar también cuenta.", "Que ningún test te quite la sonrisa. Recuerda que descansar también cuenta.", "Tu bienestar importa más que cualquier nota. Recuerda que descansar también cuenta.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Tienes todo mi apoyo.", "Confía en ti tanto como yo confío en ti. Tienes todo mi apoyo.", "Un día más de estudio, un paso más hacia tu plaza. Tienes todo mi apoyo.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Tienes todo mi apoyo.", "Estoy orgullosa de cada paso que das. Tienes todo mi apoyo.", "Tu constancia vale más que un día perfecto. Tienes todo mi apoyo.", "Cada error es una oportunidad para aprender. Tienes todo mi apoyo.", "También mereces descansar y disfrutar del camino. Tienes todo mi apoyo.", "Recuerda por qué empezaste. Tienes todo mi apoyo.", "Las grandes metas se construyen con pequeños pasos. Tienes todo mi apoyo.", "Cree en todo lo que eres capaz de conseguir. Tienes todo mi apoyo.", "Hoy también cuenta, aunque avances poquito. Tienes todo mi apoyo.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Tienes todo mi apoyo.", "Una pregunta más, una duda menos. Tienes todo mi apoyo.", "No te compares: sigue tu propio ritmo. Tienes todo mi apoyo.", "Celebra lo que ya has aprendido. Tienes todo mi apoyo.", "Los días difíciles también forman parte del camino. Tienes todo mi apoyo.", "Tienes mucho que ofrecer. Tienes todo mi apoyo.", "La paciencia también es parte del éxito. Tienes todo mi apoyo.", "Estoy contigo en cada paso de esta aventura. Tienes todo mi apoyo.", "Tu futuro merece todo este cariño y esfuerzo. Tienes todo mi apoyo.", "Equivocarse no borra lo que has avanzado. Tienes todo mi apoyo.", "Haz espacio para descansar sin culpa. Tienes todo mi apoyo.", "Cada repaso fortalece lo que sabes. Tienes todo mi apoyo.", "Que las dudas no te hagan olvidar tus capacidades. Tienes todo mi apoyo.", "Hoy es una nueva oportunidad para avanzar. Tienes todo mi apoyo.", "No necesitas hacerlo perfecto para hacerlo bien. Tienes todo mi apoyo.", "Tu dedicación es motivo de orgullo. Tienes todo mi apoyo.", "Poco a poco, estás construyendo tu futuro. Tienes todo mi apoyo.", "Ojalá nunca olvides lo mucho que vales. Tienes todo mi apoyo.", "Pase lo que pase, estoy a tu lado. Tienes todo mi apoyo.", "No hay prisa por demostrar nada a nadie. Tienes todo mi apoyo.", "Una pausa también puede ser productiva. Tienes todo mi apoyo.", "Tu plaza no se consigue en una sola tarde. Tienes todo mi apoyo.", "Hoy toca sumar, no compararse. Tienes todo mi apoyo.", "Me encanta verte perseguir tus sueños. Tienes todo mi apoyo.", "Hasta los días de pocas ganas cuentan. Tienes todo mi apoyo.", "El café no estudia por ti, pero acompaña. Tienes todo mi apoyo.", "Que ningún test te quite la sonrisa. Tienes todo mi apoyo.", "Tu bienestar importa más que cualquier nota. Tienes todo mi apoyo.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Que el esfuerzo no te robe la alegría.", "Confía en ti tanto como yo confío en ti. Que el esfuerzo no te robe la alegría.", "Un día más de estudio, un paso más hacia tu plaza. Que el esfuerzo no te robe la alegría.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Que el esfuerzo no te robe la alegría.", "Estoy orgullosa de cada paso que das. Que el esfuerzo no te robe la alegría.", "Tu constancia vale más que un día perfecto. Que el esfuerzo no te robe la alegría.", "Cada error es una oportunidad para aprender. Que el esfuerzo no te robe la alegría.", "También mereces descansar y disfrutar del camino. Que el esfuerzo no te robe la alegría.", "Recuerda por qué empezaste. Que el esfuerzo no te robe la alegría.", "Las grandes metas se construyen con pequeños pasos. Que el esfuerzo no te robe la alegría.", "Cree en todo lo que eres capaz de conseguir. Que el esfuerzo no te robe la alegría.", "Hoy también cuenta, aunque avances poquito. Que el esfuerzo no te robe la alegría.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Que el esfuerzo no te robe la alegría.", "Una pregunta más, una duda menos. Que el esfuerzo no te robe la alegría.", "No te compares: sigue tu propio ritmo. Que el esfuerzo no te robe la alegría.", "Celebra lo que ya has aprendido. Que el esfuerzo no te robe la alegría.", "Los días difíciles también forman parte del camino. Que el esfuerzo no te robe la alegría.", "Tienes mucho que ofrecer. Que el esfuerzo no te robe la alegría.", "La paciencia también es parte del éxito. Que el esfuerzo no te robe la alegría.", "Estoy contigo en cada paso de esta aventura. Que el esfuerzo no te robe la alegría.", "Tu futuro merece todo este cariño y esfuerzo. Que el esfuerzo no te robe la alegría.", "Equivocarse no borra lo que has avanzado. Que el esfuerzo no te robe la alegría.", "Haz espacio para descansar sin culpa. Que el esfuerzo no te robe la alegría.", "Cada repaso fortalece lo que sabes. Que el esfuerzo no te robe la alegría.", "Que las dudas no te hagan olvidar tus capacidades. Que el esfuerzo no te robe la alegría.", "Hoy es una nueva oportunidad para avanzar. Que el esfuerzo no te robe la alegría.", "No necesitas hacerlo perfecto para hacerlo bien. Que el esfuerzo no te robe la alegría.", "Tu dedicación es motivo de orgullo. Que el esfuerzo no te robe la alegría.", "Poco a poco, estás construyendo tu futuro. Que el esfuerzo no te robe la alegría.", "Ojalá nunca olvides lo mucho que vales. Que el esfuerzo no te robe la alegría.", "Pase lo que pase, estoy a tu lado. Que el esfuerzo no te robe la alegría.", "No hay prisa por demostrar nada a nadie. Que el esfuerzo no te robe la alegría.", "Una pausa también puede ser productiva. Que el esfuerzo no te robe la alegría.", "Tu plaza no se consigue en una sola tarde. Que el esfuerzo no te robe la alegría.", "Hoy toca sumar, no compararse. Que el esfuerzo no te robe la alegría.", "Me encanta verte perseguir tus sueños. Que el esfuerzo no te robe la alegría.", "Hasta los días de pocas ganas cuentan. Que el esfuerzo no te robe la alegría.", "El café no estudia por ti, pero acompaña. Que el esfuerzo no te robe la alegría.", "Que ningún test te quite la sonrisa. Que el esfuerzo no te robe la alegría.", "Tu bienestar importa más que cualquier nota. Que el esfuerzo no te robe la alegría.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Estoy orgullosa de ti.", "Confía en ti tanto como yo confío en ti. Estoy orgullosa de ti.", "Un día más de estudio, un paso más hacia tu plaza. Estoy orgullosa de ti.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Estoy orgullosa de ti.", "Estoy orgullosa de cada paso que das. Estoy orgullosa de ti.", "Tu constancia vale más que un día perfecto. Estoy orgullosa de ti.", "Cada error es una oportunidad para aprender. Estoy orgullosa de ti.", "También mereces descansar y disfrutar del camino. Estoy orgullosa de ti.", "Recuerda por qué empezaste. Estoy orgullosa de ti.", "Las grandes metas se construyen con pequeños pasos. Estoy orgullosa de ti.", "Cree en todo lo que eres capaz de conseguir. Estoy orgullosa de ti.", "Hoy también cuenta, aunque avances poquito. Estoy orgullosa de ti.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Estoy orgullosa de ti.", "Una pregunta más, una duda menos. Estoy orgullosa de ti.", "No te compares: sigue tu propio ritmo. Estoy orgullosa de ti.", "Celebra lo que ya has aprendido. Estoy orgullosa de ti.", "Los días difíciles también forman parte del camino. Estoy orgullosa de ti.", "Tienes mucho que ofrecer. Estoy orgullosa de ti.", "La paciencia también es parte del éxito. Estoy orgullosa de ti.", "Estoy contigo en cada paso de esta aventura. Estoy orgullosa de ti.", "Tu futuro merece todo este cariño y esfuerzo. Estoy orgullosa de ti.", "Equivocarse no borra lo que has avanzado. Estoy orgullosa de ti.", "Haz espacio para descansar sin culpa. Estoy orgullosa de ti.", "Cada repaso fortalece lo que sabes. Estoy orgullosa de ti.", "Que las dudas no te hagan olvidar tus capacidades. Estoy orgullosa de ti.", "Hoy es una nueva oportunidad para avanzar. Estoy orgullosa de ti.", "No necesitas hacerlo perfecto para hacerlo bien. Estoy orgullosa de ti.", "Tu dedicación es motivo de orgullo. Estoy orgullosa de ti.", "Poco a poco, estás construyendo tu futuro. Estoy orgullosa de ti.", "Ojalá nunca olvides lo mucho que vales. Estoy orgullosa de ti.", "Pase lo que pase, estoy a tu lado. Estoy orgullosa de ti.", "No hay prisa por demostrar nada a nadie. Estoy orgullosa de ti.", "Una pausa también puede ser productiva. Estoy orgullosa de ti.", "Tu plaza no se consigue en una sola tarde. Estoy orgullosa de ti.", "Hoy toca sumar, no compararse. Estoy orgullosa de ti.", "Me encanta verte perseguir tus sueños. Estoy orgullosa de ti.", "Hasta los días de pocas ganas cuentan. Estoy orgullosa de ti.", "El café no estudia por ti, pero acompaña. Estoy orgullosa de ti.", "Que ningún test te quite la sonrisa. Estoy orgullosa de ti.", "Tu bienestar importa más que cualquier nota. Estoy orgullosa de ti.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Hazlo por ti y por tus sueños.", "Confía en ti tanto como yo confío en ti. Hazlo por ti y por tus sueños.", "Un día más de estudio, un paso más hacia tu plaza. Hazlo por ti y por tus sueños.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Hazlo por ti y por tus sueños.", "Estoy orgullosa de cada paso que das. Hazlo por ti y por tus sueños.", "Tu constancia vale más que un día perfecto. Hazlo por ti y por tus sueños.", "Cada error es una oportunidad para aprender. Hazlo por ti y por tus sueños.", "También mereces descansar y disfrutar del camino. Hazlo por ti y por tus sueños.", "Recuerda por qué empezaste. Hazlo por ti y por tus sueños.", "Las grandes metas se construyen con pequeños pasos. Hazlo por ti y por tus sueños.", "Cree en todo lo que eres capaz de conseguir. Hazlo por ti y por tus sueños.", "Hoy también cuenta, aunque avances poquito. Hazlo por ti y por tus sueños.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Hazlo por ti y por tus sueños.", "Una pregunta más, una duda menos. Hazlo por ti y por tus sueños.", "No te compares: sigue tu propio ritmo. Hazlo por ti y por tus sueños.", "Celebra lo que ya has aprendido. Hazlo por ti y por tus sueños.", "Los días difíciles también forman parte del camino. Hazlo por ti y por tus sueños.", "Tienes mucho que ofrecer. Hazlo por ti y por tus sueños.", "La paciencia también es parte del éxito. Hazlo por ti y por tus sueños.", "Estoy contigo en cada paso de esta aventura. Hazlo por ti y por tus sueños.", "Tu futuro merece todo este cariño y esfuerzo. Hazlo por ti y por tus sueños.", "Equivocarse no borra lo que has avanzado. Hazlo por ti y por tus sueños.", "Haz espacio para descansar sin culpa. Hazlo por ti y por tus sueños.", "Cada repaso fortalece lo que sabes. Hazlo por ti y por tus sueños.", "Que las dudas no te hagan olvidar tus capacidades. Hazlo por ti y por tus sueños.", "Hoy es una nueva oportunidad para avanzar. Hazlo por ti y por tus sueños.", "No necesitas hacerlo perfecto para hacerlo bien. Hazlo por ti y por tus sueños.", "Tu dedicación es motivo de orgullo. Hazlo por ti y por tus sueños.", "Poco a poco, estás construyendo tu futuro. Hazlo por ti y por tus sueños.", "Ojalá nunca olvides lo mucho que vales. Hazlo por ti y por tus sueños.", "Pase lo que pase, estoy a tu lado. Hazlo por ti y por tus sueños.", "No hay prisa por demostrar nada a nadie. Hazlo por ti y por tus sueños.", "Una pausa también puede ser productiva. Hazlo por ti y por tus sueños.", "Tu plaza no se consigue en una sola tarde. Hazlo por ti y por tus sueños.", "Hoy toca sumar, no compararse. Hazlo por ti y por tus sueños.", "Me encanta verte perseguir tus sueños. Hazlo por ti y por tus sueños.", "Hasta los días de pocas ganas cuentan. Hazlo por ti y por tus sueños.", "El café no estudia por ti, pero acompaña. Hazlo por ti y por tus sueños.", "Que ningún test te quite la sonrisa. Hazlo por ti y por tus sueños.", "Tu bienestar importa más que cualquier nota. Hazlo por ti y por tus sueños.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Te mereces cosas bonitas.", "Confía en ti tanto como yo confío en ti. Te mereces cosas bonitas.", "Un día más de estudio, un paso más hacia tu plaza. Te mereces cosas bonitas.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Te mereces cosas bonitas.", "Estoy orgullosa de cada paso que das. Te mereces cosas bonitas.", "Tu constancia vale más que un día perfecto. Te mereces cosas bonitas.", "Cada error es una oportunidad para aprender. Te mereces cosas bonitas.", "También mereces descansar y disfrutar del camino. Te mereces cosas bonitas.", "Recuerda por qué empezaste. Te mereces cosas bonitas.", "Las grandes metas se construyen con pequeños pasos. Te mereces cosas bonitas.", "Cree en todo lo que eres capaz de conseguir. Te mereces cosas bonitas.", "Hoy también cuenta, aunque avances poquito. Te mereces cosas bonitas.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Te mereces cosas bonitas.", "Una pregunta más, una duda menos. Te mereces cosas bonitas.", "No te compares: sigue tu propio ritmo. Te mereces cosas bonitas.", "Celebra lo que ya has aprendido. Te mereces cosas bonitas.", "Los días difíciles también forman parte del camino. Te mereces cosas bonitas.", "Tienes mucho que ofrecer. Te mereces cosas bonitas.", "La paciencia también es parte del éxito. Te mereces cosas bonitas.", "Estoy contigo en cada paso de esta aventura. Te mereces cosas bonitas.", "Tu futuro merece todo este cariño y esfuerzo. Te mereces cosas bonitas.", "Equivocarse no borra lo que has avanzado. Te mereces cosas bonitas.", "Haz espacio para descansar sin culpa. Te mereces cosas bonitas.", "Cada repaso fortalece lo que sabes. Te mereces cosas bonitas.", "Que las dudas no te hagan olvidar tus capacidades. Te mereces cosas bonitas.", "Hoy es una nueva oportunidad para avanzar. Te mereces cosas bonitas.", "No necesitas hacerlo perfecto para hacerlo bien. Te mereces cosas bonitas.", "Tu dedicación es motivo de orgullo. Te mereces cosas bonitas.", "Poco a poco, estás construyendo tu futuro. Te mereces cosas bonitas.", "Ojalá nunca olvides lo mucho que vales. Te mereces cosas bonitas.", "Pase lo que pase, estoy a tu lado. Te mereces cosas bonitas.", "No hay prisa por demostrar nada a nadie. Te mereces cosas bonitas.", "Una pausa también puede ser productiva. Te mereces cosas bonitas.", "Tu plaza no se consigue en una sola tarde. Te mereces cosas bonitas.", "Hoy toca sumar, no compararse. Te mereces cosas bonitas.", "Me encanta verte perseguir tus sueños. Te mereces cosas bonitas.", "Hasta los días de pocas ganas cuentan. Te mereces cosas bonitas.", "El café no estudia por ti, pero acompaña. Te mereces cosas bonitas.", "Que ningún test te quite la sonrisa. Te mereces cosas bonitas.", "Tu bienestar importa más que cualquier nota. Te mereces cosas bonitas.", "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana. Vamos, futura funcionaria.", "Confía en ti tanto como yo confío en ti. Vamos, futura funcionaria.", "Un día más de estudio, un paso más hacia tu plaza. Vamos, futura funcionaria.", "No tienes que saberlo todo hoy, solo seguir aprendiendo. Vamos, futura funcionaria.", "Estoy orgullosa de cada paso que das. Vamos, futura funcionaria.", "Tu constancia vale más que un día perfecto. Vamos, futura funcionaria.", "Cada error es una oportunidad para aprender. Vamos, futura funcionaria.", "También mereces descansar y disfrutar del camino. Vamos, futura funcionaria.", "Recuerda por qué empezaste. Vamos, futura funcionaria.", "Las grandes metas se construyen con pequeños pasos. Vamos, futura funcionaria.", "Cree en todo lo que eres capaz de conseguir. Vamos, futura funcionaria.", "Hoy también cuenta, aunque avances poquito. Vamos, futura funcionaria.", "Tu esfuerzo tiene valor, incluso cuando nadie lo ve. Vamos, futura funcionaria.", "Una pregunta más, una duda menos. Vamos, futura funcionaria.", "No te compares: sigue tu propio ritmo. Vamos, futura funcionaria.", "Celebra lo que ya has aprendido. Vamos, futura funcionaria.", "Los días difíciles también forman parte del camino. Vamos, futura funcionaria.", "Tienes mucho que ofrecer. Vamos, futura funcionaria.", "La paciencia también es parte del éxito. Vamos, futura funcionaria.", "Estoy contigo en cada paso de esta aventura. Vamos, futura funcionaria.", "Tu futuro merece todo este cariño y esfuerzo. Vamos, futura funcionaria.", "Equivocarse no borra lo que has avanzado. Vamos, futura funcionaria.", "Haz espacio para descansar sin culpa. Vamos, futura funcionaria.", "Cada repaso fortalece lo que sabes. Vamos, futura funcionaria.", "Que las dudas no te hagan olvidar tus capacidades. Vamos, futura funcionaria.", "Hoy es una nueva oportunidad para avanzar. Vamos, futura funcionaria.", "No necesitas hacerlo perfecto para hacerlo bien. Vamos, futura funcionaria.", "Tu dedicación es motivo de orgullo. Vamos, futura funcionaria.", "Poco a poco, estás construyendo tu futuro. Vamos, futura funcionaria.", "Ojalá nunca olvides lo mucho que vales. Vamos, futura funcionaria.", "Pase lo que pase, estoy a tu lado. Vamos, futura funcionaria.", "No hay prisa por demostrar nada a nadie. Vamos, futura funcionaria.", "Una pausa también puede ser productiva. Vamos, futura funcionaria.", "Tu plaza no se consigue en una sola tarde. Vamos, futura funcionaria.", "Hoy toca sumar, no compararse. Vamos, futura funcionaria.", "Me encanta verte perseguir tus sueños. Vamos, futura funcionaria.", "Hasta los días de pocas ganas cuentan. Vamos, futura funcionaria.", "El café no estudia por ti, pero acompaña. Vamos, futura funcionaria.", "Que ningún test te quite la sonrisa. Vamos, futura funcionaria.", "Tu bienestar importa más que cualquier nota. Vamos, futura funcionaria."];
-function fraseDelDia(){const d=new Date();const day=Math.floor(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/86400000);return frasesMotivadoras[day%frasesMotivadoras.length];}
+const frasesBase=[
+ "Cada pequeño esfuerzo de hoy te acerca a lo que tanto deseas conseguir mañana.",
+ "Confía en ti tanto como yo confío en ti.",
+ "Un día más de estudio, un paso más hacia tu plaza.",
+ "No tienes que saberlo todo hoy, solo seguir aprendiendo.",
+ "Estoy orgullosa de cada paso que das.",
+ "Tu constancia vale más que un día perfecto.",
+ "Cada error es una oportunidad para aprender.",
+ "También mereces descansar y disfrutar del camino.",
+ "Recuerda por qué empezaste.",
+ "Las grandes metas se construyen con pequeños pasos.",
+ "Cree en todo lo que eres capaz de conseguir.",
+ "Hoy también cuenta, aunque avances poquito.",
+ "Tu esfuerzo tiene valor, incluso cuando nadie lo ve.",
+ "Una pregunta más, una duda menos.",
+ "No te compares: sigue tu propio ritmo.",
+ "Celebra lo que ya has aprendido.",
+ "Los días difíciles también forman parte del camino.",
+ "Tienes mucho que ofrecer.",
+ "La paciencia también es parte del éxito.",
+ "Estoy contigo en cada paso de esta aventura.",
+ "Tu futuro merece todo este cariño y esfuerzo.",
+ "Equivocarse no borra lo que has avanzado.",
+ "Haz espacio para descansar sin culpa.",
+ "Cada repaso fortalece lo que sabes.",
+ "Que las dudas no te hagan olvidar tus capacidades.",
+ "Hoy es una nueva oportunidad para avanzar.",
+ "No necesitas hacerlo perfecto para hacerlo bien.",
+ "Tu dedicación es motivo de orgullo.",
+ "Poco a poco, estás construyendo tu futuro.",
+ "Ojalá nunca olvides lo mucho que vales.",
+ "Pase lo que pase, estoy a tu lado.",
+ "No hay prisa por demostrar nada a nadie.",
+ "Una pausa también puede ser productiva.",
+ "Tu plaza no se consigue en una sola tarde.",
+ "Hoy toca sumar, no compararse.",
+ "Me encanta verte perseguir tus sueños.",
+ "Hasta los días de pocas ganas cuentan.",
+ "El café no estudia por ti, pero acompaña.",
+ "Que ningún test te quite la sonrisa.",
+ "Tu bienestar importa más que cualquier nota."
+];
+
+const finales=[
+ "Te mando un abrazo enorme.",
+ "Estoy a tu lado.",
+ "Disfruta también de las pequeñas victorias.",
+ "Date el mérito que mereces.",
+ "Te quiero en los días buenos y en los difíciles.",
+ "Respira y sigue a tu ritmo.",
+ "No olvides cuidarte.",
+ "Aquí tienes un poquito de mi cariño.",
+ "Mañana será otra oportunidad.",
+ "Celebra cada avance.",
+ "Cuenta conmigo.",
+ "Ojalá hoy encuentres motivos para sonreír.",
+ "No necesitas demostrarme nada.",
+ "Reserva un ratito para ti.",
+ "Me hace ilusión acompañarte.",
+ "Que hoy no te falte la ilusión.",
+ "Permítete aprender sin miedo.",
+ "Un abrazo y a por el día.",
+ "Recuerda que descansar también cuenta.",
+ "Tienes todo mi apoyo.",
+ "Que el esfuerzo no te robe la alegría.",
+ "Estoy orgullosa de ti.",
+ "Hazlo por ti y por tus sueños.",
+ "Te mereces cosas bonitas.",
+ "Vamos, futura funcionaria."
+];
+
+const frasesMotivadoras=finales.flatMap(fin=>frasesBase.map(inicio=>inicio+" "+fin));
+
+function fraseDelDia(){
+ const d=new Date();
+ const day=Math.floor(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/86400000);
+ return frasesMotivadoras[day%frasesMotivadoras.length];
+}
 
 function AudioReader(){
  const [parts,Parts]=useState<string[]>([]),[name,Name]=useState(""),[index,Index]=useState(0),[rate,Rate]=useState(1),[voices,Voices]=useState<SpeechSynthesisVoice[]>([]),[voice,Voice]=useState(""),[status,Status]=useState(""),[busy,Busy]=useState(false),[playing,Playing]=useState(false),[paused,Paused]=useState(false);
- const token=useRef(0), utterance=useRef<SpeechSynthesisUtterance|null>(null), alive=useRef(true);
+ const token=useRef(0),utterance=useRef<SpeechSynthesisUtterance|null>(null),alive=useRef(true);
  const supported=typeof window!=="undefined"&&"speechSynthesis" in window;
- useEffect(()=>{alive.current=true;if(!supported)return;const synth=window.speechSynthesis;const update=()=>Voices(synth.getVoices().filter(v=>v.lang.toLowerCase().startsWith("es")));update();synth.addEventListener("voiceschanged",update);return()=>{alive.current=false;token.current++;synth.cancel();synth.removeEventListener("voiceschanged",update);};},[supported]);
- function stop(){token.current++;if(supported)window.speechSynthesis.cancel();utterance.current=null;Playing(false);Paused(false);}
- async function load(file?:File){if(!file)return;stop();Parts([]);Index(0);Name(file.name);Busy(true);Status("Leyendo PDF…");try{const pdfjs=await import("pdfjs-dist");pdfjs.GlobalWorkerOptions.workerSrc=`https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;const pdf=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;const chunks:string[]=[];try{for(let i=1;i<=pdf.numPages;i++){const page=await pdf.getPage(i);const content=await page.getTextContent();const text=content.items.map((x:any)=>(x.str||"")+(x.hasEOL?"\n":" ")).join("").replace(/\s+/g," ").trim();let rest=text;while(rest.length){let end=rest.length<=220?rest.length:rest.lastIndexOf(" ",220);if(end<=0)end=Math.min(220,rest.length);chunks.push(rest.slice(0,end).trim());rest=rest.slice(end).trim();}}}finally{await pdf.destroy();}if(!chunks.length)throw Error("Este PDF no contiene texto legible. Si es un escaneo, necesita OCR.");if(alive.current){Parts(chunks);Status("PDF listo para escuchar.");}}catch(e:unknown){if(alive.current)Status(e instanceof Error?e.message:"No se pudo leer el PDF.");}finally{if(alive.current)Busy(false);}}
- function play(start:number){if(!supported||!parts[start])return;stop();const run=token.current;const synth=window.speechSynthesis;Playing(true);Status("");function speak(i:number){if(run!==token.current)return;if(i>=parts.length){Playing(false);Paused(false);Status("¡Temario completado! 💜");return;}Index(i);const u=new SpeechSynthesisUtterance(parts[i]);utterance.current=u;u.lang="es-ES";u.rate=rate;const selected=voices.find(v=>v.voiceURI===voice);if(selected)u.voice=selected;u.onend=()=>speak(i+1);u.onerror=()=>{if(run===token.current){Playing(false);Paused(false);Status("La voz se ha interrumpido. Pulsa reproducir para continuar.");}};synth.speak(u);}speak(start);}
- return <section className="panel"><h2>🎧 Mi rincón de audio</h2><p>Sube el PDF que quieras escuchar y estudia a tu ritmo.</p><label className="drop"><input type="file" accept=".pdf,application/pdf" disabled={busy} onChange={e=>{void load(e.target.files?.[0]);e.target.value="";}}/><b>↑ Selecciona tu PDF</b></label>{!supported&&<p>Este navegador no admite lectura en voz alta. Prueba Chrome o Edge.</p>}{status&&<p role="status">{status}</p>}{parts.length>0&&<><h3>{name}</h3><progress value={index+1} max={parts.length} style={{width:"100%",accentColor:"#9464D8"}}/><p className="muted">Fragmento {index+1} de {parts.length}</p><input aria-label="Posición de lectura" type="range" min={0} max={parts.length-1} value={index} onChange={e=>{stop();Index(Number(e.target.value));}} style={{width:"100%"}}/><p style={{whiteSpace:"pre-wrap",lineHeight:1.7}}>{parts[index]}</p><div className="actions"><button disabled={!supported} onClick={()=>{stop();Index(Math.max(0,index-1));}}>⏮ Anterior</button><button className="primary" disabled={!supported} onClick={()=>{if(playing&&!paused){window.speechSynthesis.pause();Paused(true);}else if(playing&&paused){window.speechSynthesis.resume();Paused(false);}else play(index);}}>{playing&&!paused?"⏸ Pausar":paused?"▶ Continuar":"▶ Reproducir"}</button><button onClick={stop}>■ Detener</button><button onClick={()=>{stop();Index(Math.min(parts.length-1,index+1));}}>Siguiente ⏭</button></div><label>Velocidad<select value={rate} onChange={e=>{stop();Rate(Number(e.target.value));}}>{[0.75,1,1.25,1.5,2].map(r=><option key={r} value={r}>{r}x</option>)}</select></label><label>Voz<select value={voice} onChange={e=>{stop();Voice(e.target.value);}}><option value="">Predeterminada en español</option>{voices.map(v=><option key={v.voiceURI} value={v.voiceURI}>{v.name}</option>)}</select></label><p className="muted">El PDF no se guarda. Si sales de este apartado, tendrás que volver a subirlo. Cambiar la voz o velocidad detiene la lectura; pulsa reproducir para continuar.</p></>}</section>;
+
+ useEffect(()=>{
+  alive.current=true;
+  if(!supported)return;
+  const synth=window.speechSynthesis;
+  const update=()=>Voices(synth.getVoices().filter(v=>v.lang.toLowerCase().startsWith("es")));
+  update();
+  synth.addEventListener("voiceschanged",update);
+  return()=>{alive.current=false;token.current++;synth.cancel();synth.removeEventListener("voiceschanged",update);};
+ },[supported]);
+
+ function stop(){
+  token.current++;
+  if(supported)window.speechSynthesis.cancel();
+  utterance.current=null;Playing(false);Paused(false);
+ }
+
+ async function load(file?:File){
+  if(!file)return;
+  stop();Parts([]);Index(0);Name(file.name);Busy(true);Status("Leyendo PDF…");
+  try{
+   const pdfjs=await import("pdfjs-dist");
+   pdfjs.GlobalWorkerOptions.workerSrc=`https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
+   const pdf=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;
+   const chunks:string[]=[];
+   try{
+    for(let i=1;i<=pdf.numPages;i++){
+     const page=await pdf.getPage(i);
+     const content=await page.getTextContent();
+     const text=content.items.map((x:any)=>(x.str||"")+(x.hasEOL?"\n":" ")).join("").replace(/\s+/g," ").trim();
+     let rest=text;
+     while(rest.length){
+      let end=rest.length<=220?rest.length:rest.lastIndexOf(" ",220);
+      if(end<=0)end=Math.min(220,rest.length);
+      chunks.push(rest.slice(0,end).trim());
+      rest=rest.slice(end).trim();
+     }
+    }
+   }finally{await pdf.destroy();}
+   if(!chunks.length)throw Error("Este PDF no contiene texto legible. Si es un escaneo, necesita OCR.");
+   if(alive.current){Parts(chunks);Status("PDF listo para escuchar.");}
+  }catch(e:unknown){
+   if(alive.current)Status(e instanceof Error?e.message:"No se pudo leer el PDF.");
+  }finally{if(alive.current)Busy(false);}
+ }
+
+ function play(start:number){
+  if(!supported||!parts[start])return;
+  stop();const run=token.current;const synth=window.speechSynthesis;Playing(true);Status("");
+  function speak(i:number){
+   if(run!==token.current)return;
+   if(i>=parts.length){Playing(false);Paused(false);Status("¡Temario completado! 💜");return;}
+   Index(i);
+   const u=new SpeechSynthesisUtterance(parts[i]);
+   utterance.current=u;u.lang="es-ES";u.rate=rate;
+   const selected=voices.find(v=>v.voiceURI===voice);
+   if(selected)u.voice=selected;
+   u.onend=()=>speak(i+1);
+   u.onerror=()=>{if(run===token.current){Playing(false);Paused(false);Status("La voz se ha interrumpido. Pulsa reproducir para continuar.");}};
+   synth.speak(u);
+  }
+  speak(start);
+ }
+
+ return <section className="panel">
+  <h2>🎧 Mi rincón de audio</h2>
+  <p>Sube el PDF que quieras escuchar y estudia a tu ritmo.</p>
+  <label className="drop"><input type="file" accept=".pdf,application/pdf" disabled={busy} onChange={e=>{void load(e.target.files?.[0]);e.target.value="";}}/><b>↑ Selecciona tu PDF</b></label>
+  {!supported&&<p>Este navegador no admite lectura en voz alta. Prueba Chrome o Edge.</p>}
+  {status&&<p role="status">{status}</p>}
+  {parts.length>0&&<>
+   <h3>{name}</h3>
+   <progress value={index+1} max={parts.length} style={{width:"100%",accentColor:"#9464D8"}}/>
+   <p className="muted">Fragmento {index+1} de {parts.length}</p>
+   <input aria-label="Posición de lectura" type="range" min={0} max={parts.length-1} value={index} onChange={e=>{stop();Index(Number(e.target.value));}} style={{width:"100%"}}/>
+   <p style={{whiteSpace:"pre-wrap",lineHeight:1.7}}>{parts[index]}</p>
+   <div className="actions">
+    <button disabled={!supported} onClick={()=>{stop();Index(Math.max(0,index-1));}}>⏮ Anterior</button>
+    <button className="primary" disabled={!supported} onClick={()=>{if(playing&&!paused){window.speechSynthesis.pause();Paused(true);}else if(playing&&paused){window.speechSynthesis.resume();Paused(false);}else play(index);}}>{playing&&!paused?"⏸ Pausar":paused?"▶ Continuar":"▶ Reproducir"}</button>
+    <button onClick={stop}>■ Detener</button>
+    <button onClick={()=>{stop();Index(Math.min(parts.length-1,index+1));}}>Siguiente ⏭</button>
+   </div>
+   <label>Velocidad<select value={rate} onChange={e=>{stop();Rate(Number(e.target.value));}}>{[0.75,1,1.25,1.5,2].map(r=><option key={r} value={r}>{r}x</option>)}</select></label>
+   <label>Voz<select value={voice} onChange={e=>{stop();Voice(e.target.value);}}><option value="">Predeterminada en español</option>{voices.map(v=><option key={v.voiceURI} value={v.voiceURI}>{v.name}</option>)}</select></label>
+   <p className="muted">El PDF no se guarda. Si sales de este apartado, tendrás que volver a subirlo. Cambiar la voz o velocidad detiene la lectura; pulsa reproducir para continuar.</p>
+  </>}
+ </section>;
 }
 
 export default function Academy(){
@@ -83,150 +401,962 @@ export default function Academy(){
  const [libraryOrder,LibraryOrder]=useState("desc");
  const [libraryCategory,LibraryCategory]=useState<TestCategory>("normal"),[importCategory,ImportCategory]=useState<TestCategory>("normal"),[changingCategory,ChangingCategory]=useState<string|null>(null);
  const [dailyCount,DailyCount]=useState(50),[dailyMode,DailyMode]=useState("exam"),[dailyHistory,DailyHistory]=useState<R[]>([]);
- useEffect(()=>{if(!session?.user?.id){DailyHistory([]);return;}try{DailyHistory(JSON.parse(localStorage.getItem("daily-history-"+session.user.id)||"[]"));}catch{DailyHistory([]);}},[session?.user?.id]);
  const [saving,Saving]=useState(false);
- const finishing=useRef(false); const latestFinish=useRef<()=>void>(()=>{});
+ const finishing=useRef(false);
+ const latestFinish=useRef<()=>void>(()=>{});
+ const pdfQuestions=useRef<Q[]|null>(null);
+ const timed=useRef(false);
+ const uid=session?.user?.id;
+ const token=session?.access_token;
+
+ type Saved={active:T;qs:Q[];answers:Record<number,number>;mode:string;kind:string;seconds:number;timed:boolean;penalty:number};
+ type Activity={id:string;result_id?:string|null;study_date:string;test_title:string;test_type:string;score:number;correct:number;incorrect:number;unanswered:number;total:number};
+
+ const [pending,Pending]=useState<Saved|null>(null),[loaded,Loaded]=useState(false);
+ const queue=useRef<Promise<void>>(Promise.resolve());
+ const [studyDays,StudyDays]=useState<string[]>([]),[plans,Plans]=useState<Record<string,string>>({}),[month,Month]=useState(()=>new Date(new Date().getFullYear(),new Date().getMonth(),1)),[selected,Selected]=useState(dailyDate()),[planText,PlanText]=useState("");
+ const [activities,Activities]=useState<Activity[]>([]),[calendarReady,CalendarReady]=useState(false),[calendarBusy,CalendarBusy]=useState(false);
+ const [deleteTarget,DeleteTarget]=useState<string|null>(null),[deleteMessage,DeleteMessage]=useState("");
+ const [backupBusy,BackupBusy]=useState(false);
+ const [celebrate,Celebrate]=useState(false);
+ const previousMedals=useRef<{user:string;count:number}|null>(null);
+
  const pool=Array.from(new Map(tests.flatMap(t=>t.questions.filter(q=>q.correctIndex>=0&&q.correctIndex<q.options.length).map(q=>[keyOf(q),q] as const))).values());
- const sortedTests=[...tests].sort((a,b)=>{if(libraryOrder==="recent")return b.created_at.localeCompare(a.created_at);const number=(t:T)=>{const m=t.title.match(/\bTEST[\s_-]*(\d+)/i);return m?Number(m[1]):null;};const x=number(a),y=number(b);if(x===null&&y!==null)return 1;if(y===null&&x!==null)return -1;if(x!==null&&y!==null&&x!==y)return libraryOrder==="asc"?x-y:y-x;return b.created_at.localeCompare(a.created_at);});
+
+ const sortedTests=[...tests].sort((a,b)=>{
+  if(libraryOrder==="recent")return b.created_at.localeCompare(a.created_at);
+  const number=(t:T)=>{const m=t.title.match(/\bTEST[\s_-]*(\d+)/i);return m?Number(m[1]):null;};
+  const x=number(a),y=number(b);
+  if(x===null&&y!==null)return 1;
+  if(y===null&&x!==null)return -1;
+  if(x!==null&&y!==null&&x!==y)return libraryOrder==="asc"?x-y:y-x;
+  return b.created_at.localeCompare(a.created_at);
+ });
+
  const normalCount=tests.filter(t=>categoryOf(t)==="normal").length;
  const reviewCount=tests.length-normalCount;
  const visibleTests=sortedTests.filter(t=>categoryOf(t)===libraryCategory);
- function newTest(category:TestCategory=libraryCategory){ImportCategory(category);V("create");}
- const token=session?.access_token;
- useEffect(()=>{supabase.auth.getSession().then(({data})=>{S(data.session);Ready(true)});const {data}=supabase.auth.onAuthStateChange((_e,s)=>S(s));return()=>data.subscription.unsubscribe()},[]);
- useEffect(()=>{if(token)refresh();else{Tests([]);Results([]);Errors([]);LibraryCategory("normal");ImportCategory("normal");V("library");}},[token]);
- useEffect(()=>{if(view!=="exam"||done||saving||seconds<=0)return;const id=setInterval(()=>Seconds(s=>Math.max(0,s-1)),1000);return()=>clearInterval(id)},[view,done,saving,seconds>0]);
- useEffect(()=>{if(view==="exam"&&!done&&seconds===0&&timed.current)latestFinish.current()},[view,done,seconds]);
- const timed=useRef(false);
- type Saved={active:T;qs:Q[];answers:Record<number,number>;mode:string;kind:string;seconds:number;timed:boolean;penalty:number};
- const [pending,Pending]=useState<Saved|null>(null),[loaded,Loaded]=useState(false);
- const queue=useRef<Promise<void>>(Promise.resolve());
- const uid=session?.user?.id;
- const [studyDays,StudyDays]=useState<string[]>([]),[plans,Plans]=useState<Record<string,string>>({}),[month,Month]=useState(()=>new Date(new Date().getFullYear(),new Date().getMonth(),1)),[selected,Selected]=useState(dailyDate()),[planText,PlanText]=useState("");
- type Activity={id:string;result_id?:string|null;study_date:string;test_title:string;test_type:string;score:number;correct:number;incorrect:number;unanswered:number;total:number};
- const [activities,Activities]=useState<Activity[]>([]),[calendarReady,CalendarReady]=useState(false),[calendarBusy,CalendarBusy]=useState(false);
- async function allRows(table:string,user:string){const data:any[]=[];for(let offset=0;;offset+=200){const r=await supabase.from(table).select("*").eq("user_id",user).order("created_at",{ascending:false}).order("id").range(offset,offset+199);if(r.error)return {data:null,error:r.error};data.push(...(r.data||[]));if((r.data||[]).length<200)return {data,error:null};}}
+
+ function newTest(category:TestCategory=libraryCategory){
+  ImportCategory(category);V("create");
+ }
+
+ useEffect(()=>{
+  if(!session?.user?.id){DailyHistory([]);return;}
+  try{DailyHistory(JSON.parse(localStorage.getItem("daily-history-"+session.user.id)||"[]"));}
+  catch{DailyHistory([]);}
+ },[session?.user?.id]);
+
+ useEffect(()=>{
+  supabase.auth.getSession().then(({data})=>{S(data.session);Ready(true)});
+  const {data}=supabase.auth.onAuthStateChange((_e,s)=>S(s));
+  return()=>data.subscription.unsubscribe();
+ },[]);
+
+ useEffect(()=>{
+  if(token)refresh();
+  else{Tests([]);Results([]);Errors([]);LibraryCategory("normal");ImportCategory("normal");V("library");}
+ },[token]);
+
+ useEffect(()=>{
+  if(view!=="exam"||done||saving||seconds<=0)return;
+  const id=setInterval(()=>Seconds(s=>Math.max(0,s-1)),1000);
+  return()=>clearInterval(id);
+ },[view,done,saving,seconds>0]);
+
+ useEffect(()=>{
+  if(view==="exam"&&!done&&seconds===0&&timed.current)latestFinish.current();
+ },[view,done,seconds]);
+
+ async function allRows(table:string,user:string){
+  const data:any[]=[];
+  for(let offset=0;;offset+=200){
+   const r=await supabase.from(table).select("*").eq("user_id",user).order("created_at",{ascending:false}).order("id").range(offset,offset+199);
+   if(r.error)return {data:null,error:r.error};
+   data.push(...(r.data||[]));
+   if((r.data||[]).length<200)return {data,error:null};
+  }
+ }
+
  async function loadCalendar(user:string){
   const [c,a]=await Promise.all([supabase.from("study_calendar").select("*").eq("user_id",user),allRows("study_activity",user)]);
   if(c.error||a.error)throw Error(c.error?.message||a.error?.message);
-  return {days:(c.data||[]).filter(x=>x.studied).map(x=>x.study_date as string),items:Object.fromEntries((c.data||[]).filter(x=>x.objective).map(x=>[x.study_date,x.objective])) as Record<string,string>,activities:(a.data||[]) as Activity[]};
+  return {
+   days:(c.data||[]).filter(x=>x.studied).map(x=>x.study_date as string),
+   items:Object.fromEntries((c.data||[]).filter(x=>x.objective).map(x=>[x.study_date,x.objective])) as Record<string,string>,
+   activities:(a.data||[]) as Activity[]
+  };
  }
- useEffect(()=>{let alive=true;CalendarReady(false);StudyDays([]);Plans({});Activities([]);PlanText("");if(uid){const user=uid;loadCalendar(user).then(async data=>{
-  const key="study-calendar-"+user;let old:{days?:string[];plans?:Record<string,string>}={};try{old=JSON.parse(localStorage.getItem(key)||"{}");}catch{}
-  const dates=Array.from(new Set([...(old.days||[]),...Object.keys(old.plans||{})]));
-  for(const d of dates){const row={user_id:user,study_date:d,objective:data.items[d]||old.plans?.[d]||"",studied:data.days.includes(d)||(old.days||[]).includes(d)};const r=await supabase.from("study_calendar").upsert(row,{onConflict:"user_id,study_date"});if(r.error)throw r.error;}
-  if(dates.length){localStorage.removeItem(key);data=await loadCalendar(user);}if(alive){StudyDays(data.days);Plans(data.items);Activities(data.activities);CalendarReady(true);}
- }).catch(e=>{if(alive)M("No se pudo cargar el calendario: "+e.message);});}return()=>{alive=false;};},[uid]);
+
+ useEffect(()=>{
+  let alive=true;
+  CalendarReady(false);StudyDays([]);Plans({});Activities([]);PlanText("");
+  if(uid){
+   const user=uid;
+   loadCalendar(user).then(async data=>{
+    const key="study-calendar-"+user;
+    let old:{days?:string[];plans?:Record<string,string>}={};
+    try{old=JSON.parse(localStorage.getItem(key)||"{}");}catch{}
+    const dates=Array.from(new Set([...(old.days||[]),...Object.keys(old.plans||{})]));
+    for(const d of dates){
+     const row={user_id:user,study_date:d,objective:data.items[d]||old.plans?.[d]||"",studied:data.days.includes(d)||(old.days||[]).includes(d)};
+     const r=await supabase.from("study_calendar").upsert(row,{onConflict:"user_id,study_date"});
+     if(r.error)throw r.error;
+    }
+    if(dates.length){localStorage.removeItem(key);data=await loadCalendar(user);}
+    if(alive){StudyDays(data.days);Plans(data.items);Activities(data.activities);CalendarReady(true);}
+   }).catch(e=>{if(alive)M("No se pudo cargar el calendario: "+e.message);});
+  }
+  return()=>{alive=false;};
+ },[uid]);
+
  useEffect(()=>{PlanText(plans[selected]||"");},[selected,plans]);
- async function saveCalendarDay(objective?:string,marked?:boolean){if(!uid||!calendarReady||calendarBusy)return;CalendarBusy(true);try{const row={user_id:uid,study_date:selected,...(objective!==undefined?{objective}:{}),...(marked!==undefined?{studied:marked}:{})};const r=await supabase.from("study_calendar").upsert(row,{onConflict:"user_id,study_date"});if(r.error)throw r.error;const data=await loadCalendar(uid);StudyDays(data.days);Plans(data.items);Activities(data.activities);M("Calendario actualizado.");}catch(e:any){M("No se pudo guardar el calendario: "+e.message);}finally{CalendarBusy(false);}}
- const [deleteTarget,DeleteTarget]=useState<string|null>(null),[deleteMessage,DeleteMessage]=useState("");
- async function reloadProgress(){if(!uid)return;const data=await loadCalendar(uid);StudyDays(data.days);Plans(data.items);Activities(data.activities);await refresh();}
- async function deleteActivity(r:Activity){if(!uid||calendarBusy)return;CalendarBusy(true);DeleteMessage("Eliminando registro…");try{const response=await supabase.rpc("delete_study_attempt",{p_id:r.id});if(response.error)throw response.error;const data=await loadCalendar(uid);if(data.activities.some(x=>x.id===r.id))throw Error("Supabase no ha eliminado el registro. Revisa los permisos.");if(r.test_type==="daily"){const index=dailyHistory.findIndex(x=>x.test_title===r.test_title&&localDay(new Date(x.created_at))===r.study_date&&Number(x.score)===Number(r.score));const next=dailyHistory.filter((_,i)=>i!==index);localStorage.setItem("daily-history-"+uid,JSON.stringify(next));DailyHistory(next);}await reloadProgress();DeleteTarget(null);DeleteMessage("Registro eliminado correctamente. Los errores acumulados se conservan.");M("Registro eliminado correctamente.");}catch(e:any){DeleteMessage("No se pudo eliminar: "+(e?.message||String(e)));M("No se pudo eliminar: "+e.message);}finally{CalendarBusy(false);}}
- async function deleteResult(r:R){if(!uid||calendarBusy||!calendarReady||!confirm("¿Eliminar este resultado? El test original y los errores acumulados se conservarán."))return;const linked=activities.find(a=>a.result_id===r.id);if(linked){await deleteActivity(linked);return;}CalendarBusy(true);try{const response=await supabase.from("results").delete().eq("id",r.id).select("id");if(response.error)throw response.error;if(!response.data?.length)throw Error("No se pudo borrar el resultado. Revisa los permisos de Supabase.");await reloadProgress();M("Resultado eliminado.");}catch(e:any){M(e.message);}finally{CalendarBusy(false);}}
- async function resetProgress(){if(!uid||calendarBusy||!calendarReady||saving||!confirm("¿Reiniciar TODO el progreso? Se borrarán resultados, errores, actividad, objetivos y examen pendiente. Los tests originales se conservarán. Esta acción no se puede deshacer."))return;CalendarBusy(true);try{for(const table of ["study_activity","results","question_errors","study_calendar"]){const response=await supabase.from(table).delete().eq("user_id",uid);if(response.error)throw response.error;const check=await supabase.from(table).select("user_id",{count:"exact",head:true}).eq("user_id",uid);if(check.error)throw check.error;if(check.count!==0)throw Error("Quedan registros en "+table+". Revisa los permisos.");}await persist(null);localStorage.removeItem("daily-history-"+uid);localStorage.removeItem("study-calendar-"+uid);DailyHistory([]);DeleteTarget(null);DeleteMessage("");M("Progreso reiniciado. Tus tests se conservan.");}catch(e:any){M("Reinicio incompleto: "+e.message);}finally{try{await reloadProgress();}catch(e:any){M("No se pudo actualizar: "+e.message);}CalendarBusy(false);}}
 
+ async function saveCalendarDay(objective?:string,marked?:boolean){
+  if(!uid||!calendarReady||calendarBusy)return;
+  CalendarBusy(true);
+  try{
+   const row={user_id:uid,study_date:selected,...(objective!==undefined?{objective}:{}),...(marked!==undefined?{studied:marked}:{})};
+   const r=await supabase.from("study_calendar").upsert(row,{onConflict:"user_id,study_date"});
+   if(r.error)throw r.error;
+   const data=await loadCalendar(uid);
+   StudyDays(data.days);Plans(data.items);Activities(data.activities);M("Calendario actualizado.");
+  }catch(e:any){M("No se pudo guardar el calendario: "+e.message);}
+  finally{CalendarBusy(false);}
+ }
 
+ async function reloadProgress(){
+  if(!uid)return;
+  const data=await loadCalendar(uid);
+  StudyDays(data.days);Plans(data.items);Activities(data.activities);
+  await refresh();
+ }
 
- const [backupBusy,BackupBusy]=useState(false);
+ async function deleteActivity(r:Activity){
+  if(!uid||calendarBusy)return;
+  CalendarBusy(true);DeleteMessage("Eliminando registro…");
+  try{
+   const response=await supabase.rpc("delete_study_attempt",{p_id:r.id});
+   if(response.error)throw response.error;
+   const data=await loadCalendar(uid);
+   if(data.activities.some(x=>x.id===r.id))throw Error("Supabase no ha eliminado el registro. Revisa los permisos.");
+   if(r.test_type==="daily"){
+    const index=dailyHistory.findIndex(x=>x.test_title===r.test_title&&localDay(new Date(x.created_at))===r.study_date&&Number(x.score)===Number(r.score));
+    const next=dailyHistory.filter((_,i)=>i!==index);
+    localStorage.setItem("daily-history-"+uid,JSON.stringify(next));DailyHistory(next);
+   }
+   await reloadProgress();DeleteTarget(null);
+   DeleteMessage("Registro eliminado correctamente. Los errores acumulados se conservan.");
+   M("Registro eliminado correctamente.");
+  }catch(e:any){
+   DeleteMessage("No se pudo eliminar: "+(e?.message||String(e)));M("No se pudo eliminar: "+e.message);
+  }finally{CalendarBusy(false);}
+ }
+
+ async function deleteResult(r:R){
+  if(!uid||calendarBusy||!calendarReady||!confirm("¿Eliminar este resultado? El test original y los errores acumulados se conservarán."))return;
+  const linked=activities.find(a=>a.result_id===r.id);
+  if(linked){await deleteActivity(linked);return;}
+  CalendarBusy(true);
+  try{
+   const response=await supabase.from("results").delete().eq("id",r.id).select("id");
+   if(response.error)throw response.error;
+   if(!response.data?.length)throw Error("No se pudo borrar el resultado. Revisa los permisos de Supabase.");
+   await reloadProgress();M("Resultado eliminado.");
+  }catch(e:any){M(e.message);}
+  finally{CalendarBusy(false);}
+ }
+
+ async function resetProgress(){
+  if(!uid||calendarBusy||!calendarReady||saving||!confirm("¿Reiniciar TODO el progreso? Se borrarán resultados, errores, actividad, objetivos y examen pendiente. Los tests originales se conservarán. Esta acción no se puede deshacer."))return;
+  CalendarBusy(true);
+  try{
+   for(const table of ["study_activity","results","question_errors","study_calendar"]){
+    const response=await supabase.from(table).delete().eq("user_id",uid);
+    if(response.error)throw response.error;
+    const check=await supabase.from(table).select("user_id",{count:"exact",head:true}).eq("user_id",uid);
+    if(check.error)throw check.error;
+    if(check.count!==0)throw Error("Quedan registros en "+table+". Revisa los permisos.");
+   }
+   await persist(null);
+   localStorage.removeItem("daily-history-"+uid);
+   localStorage.removeItem("study-calendar-"+uid);
+   DailyHistory([]);DeleteTarget(null);DeleteMessage("");
+   M("Progreso reiniciado. Tus tests se conservan.");
+  }catch(e:any){M("Reinicio incompleto: "+e.message);}
+  finally{
+   try{await reloadProgress();}catch(e:any){M("No se pudo actualizar: "+e.message);}
+   CalendarBusy(false);
+  }
+ }
+
  const backupTables=["tests","results","question_errors","study_calendar","study_activity","saved_exams"] as const;
  const backupKeys:Record<string,string>={tests:"id",results:"id",question_errors:"user_id,question_key",study_calendar:"user_id,study_date",study_activity:"id",saved_exams:"user_id"};
- async function downloadBackup(){if(!uid||backupBusy)return;BackupBusy(true);try{
-  await queue.current;
-  const tables:Record<string,any[]>={};
-  for(const table of backupTables){const rows:any[]=[];for(let offset=0;;offset+=200){let query=supabase.from(table).select("*").eq("user_id",uid);for(const key of backupKeys[table].split(","))query=query.order(key);const r=await query.range(offset,offset+199);if(r.error)throw r.error;rows.push(...(r.data||[]));if((r.data||[]).length<200)break;}tables[table]=rows;}
-  const data={format:"rincon-lucia",version:1,user_id:uid,created_at:new Date().toISOString(),tables,dailyHistory};
-  const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="El_Rincon_de_Lucia_"+dailyDate()+".json";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);M("Copia de seguridad descargada.");
- }catch(e:any){M("No se pudo descargar la copia: "+e.message);}finally{BackupBusy(false);}}
- async function restoreBackup(file?:File){if(!file||!uid||backupBusy)return;BackupBusy(true);let started=false;try{
-  const data=JSON.parse(await file.text());if(data.format!=="rincon-lucia"||data.version!==1||data.user_id!==uid||!data.tables||!Array.isArray(data.dailyHistory))throw Error("Archivo incompatible o perteneciente a otra cuenta.");
-  for(const table of backupTables){const rows=data.tables[table];if(!Array.isArray(rows)||rows.some((r:any)=>!r||typeof r!=="object"||r.user_id!==uid||backupKeys[table].split(",").some(k=>typeof r[k]!=="string"||!r[k])))throw Error("Datos no válidos en "+table);}
-  if(data.dailyHistory.some((r:any)=>!r||typeof r.id!=="string"||typeof r.test_title!=="string"||typeof r.created_at!=="string"||typeof r.score!=="number"))throw Error("Historial diario no válido.");
-  if(!confirm("¿Recuperar los registros que faltan de esta copia? Se conservarán los registros actuales y no se sustituirán los existentes. Guarda antes una copia actual."))return;
-  started=true;await queue.current;
-  for(const table of backupTables){const rows=table==="tests"?data.tables[table].map((r:any)=>({...r,category:r.category==="repaso"?"repaso":"normal"})):data.tables[table];for(let i=0;i<rows.length;i+=100){const r=await supabase.from(table).upsert(rows.slice(i,i+100),{onConflict:backupKeys[table],ignoreDuplicates:true});if(r.error)throw Error(table+": "+r.error.message);}}
-  const next=Array.from(new Map<string,R>([...data.dailyHistory,...dailyHistory].map((r:R)=>[r.id,r])).values()).sort((a,b)=>b.created_at.localeCompare(a.created_at));localStorage.setItem("daily-history-"+uid,JSON.stringify(next));DailyHistory(next);
-  await reloadProgress();const saved=await supabase.from("saved_exams").select("exam_data").eq("user_id",uid).maybeSingle();if(saved.error)throw saved.error;Pending(saved.data?.exam_data as Saved||null);M("Restauración finalizada. Se conservaron los registros existentes.");
- }catch(e:any){M((started?"Restauración posiblemente parcial: ":"No se pudo restaurar: ")+e.message);if(started)try{await reloadProgress();}catch{}}finally{BackupBusy(false);}}
+
+ async function downloadBackup(){
+  if(!uid||backupBusy)return;
+  BackupBusy(true);
+  try{
+   await queue.current;
+   const tables:Record<string,any[]>={};
+   for(const table of backupTables){
+    const rows:any[]=[];
+    for(let offset=0;;offset+=200){
+     let query=supabase.from(table).select("*").eq("user_id",uid);
+     for(const key of backupKeys[table].split(","))query=query.order(key);
+     const r=await query.range(offset,offset+199);
+     if(r.error)throw r.error;
+     rows.push(...(r.data||[]));
+     if((r.data||[]).length<200)break;
+    }
+    tables[table]=rows;
+   }
+   const data={format:"rincon-lucia",version:1,user_id:uid,created_at:new Date().toISOString(),tables,dailyHistory};
+   const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:"application/json"}));
+   const a=document.createElement("a");
+   a.href=url;a.download="El_Rincon_de_Lucia_"+dailyDate()+".json";
+   document.body.appendChild(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),1000);
+   M("Copia de seguridad descargada.");
+  }catch(e:any){M("No se pudo descargar la copia: "+e.message);}
+  finally{BackupBusy(false);}
+ }
+
+ async function restoreBackup(file?:File){
+  if(!file||!uid||backupBusy)return;
+  BackupBusy(true);let started=false;
+  try{
+   const data=JSON.parse(await file.text());
+   if(data.format!=="rincon-lucia"||data.version!==1||data.user_id!==uid||!data.tables||!Array.isArray(data.dailyHistory))throw Error("Archivo incompatible o perteneciente a otra cuenta.");
+   for(const table of backupTables){
+    const rows=data.tables[table];
+    if(!Array.isArray(rows)||rows.some((r:any)=>!r||typeof r!=="object"||r.user_id!==uid||backupKeys[table].split(",").some(k=>typeof r[k]!=="string"||!r[k])))throw Error("Datos no válidos en "+table);
+   }
+   if(data.dailyHistory.some((r:any)=>!r||typeof r.id!=="string"||typeof r.test_title!=="string"||typeof r.created_at!=="string"||typeof r.score!=="number"))throw Error("Historial diario no válido.");
+   if(!confirm("¿Recuperar los registros que faltan de esta copia? Se conservarán los registros actuales y no se sustituirán los existentes. Guarda antes una copia actual."))return;
+   started=true;
+   await queue.current;
+   for(const table of backupTables){
+    const rows=table==="tests"?data.tables[table].map((r:any)=>({...r,category:r.category==="repaso"?"repaso":"normal"})):data.tables[table];
+    for(let i=0;i<rows.length;i+=100){
+     const r=await supabase.from(table).upsert(rows.slice(i,i+100),{onConflict:backupKeys[table],ignoreDuplicates:true});
+     if(r.error)throw Error(table+": "+r.error.message);
+    }
+   }
+   const next=Array.from(new Map<string,R>([...data.dailyHistory,...dailyHistory].map((r:R)=>[r.id,r])).values()).sort((a,b)=>b.created_at.localeCompare(a.created_at));
+   localStorage.setItem("daily-history-"+uid,JSON.stringify(next));
+   DailyHistory(next);
+   await reloadProgress();
+   const saved=await supabase.from("saved_exams").select("exam_data").eq("user_id",uid).maybeSingle();
+   if(saved.error)throw saved.error;
+   Pending(saved.data?.exam_data as Saved||null);
+   M("Restauración finalizada. Se conservaron los registros existentes.");
+  }catch(e:any){
+   M((started?"Restauración posiblemente parcial: ":"No se pudo restaurar: ")+e.message);
+   if(started)try{await reloadProgress();}catch{}
+  }finally{BackupBusy(false);}
+ }
+
+ function localDay(d:Date){
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+ }
 
  const studied=new Set([...studyDays,...activities.map(r=>r.study_date),...results.map(r=>localDay(new Date(r.created_at))),...dailyHistory.map(r=>localDay(new Date(r.created_at)))]);
  const dayActivities=activities.filter(r=>r.study_date===selected);
- function localDay(d:Date){return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;}
- const today=localDay(new Date());let streak=0;const cursor=new Date();if(!studied.has(today))cursor.setDate(cursor.getDate()-1);while(studied.has(localDay(cursor))){streak++;cursor.setDate(cursor.getDate()-1);}
+ const today=localDay(new Date());
+ let streak=0;
+ const cursor=new Date();
+ if(!studied.has(today))cursor.setDate(cursor.getDate()-1);
+ while(studied.has(localDay(cursor))){streak++;cursor.setDate(cursor.getDate()-1);}
 
- useEffect(()=>{let alive=true;Pending(null);Loaded(false);if(uid){supabase.from("saved_exams").select("exam_data").eq("user_id",uid).maybeSingle().then(({data,error})=>{if(!alive)return;if(error){M("No se pudo consultar el examen pendiente: "+error.message);return;}Pending(data?.exam_data as Saved||null);Loaded(true);});}return()=>{alive=false;};},[uid]);
- function snapshot():Saved|null{return active?{active,qs,answers,mode,kind,seconds,timed:timed.current,penalty}:null;}
- function persist(data:Saved|null){const user=uid;const task=queue.current.catch(()=>{}).then(async()=>{if(!user)throw Error("Sesión no disponible");const r=data?await supabase.from("saved_exams").upsert({user_id:user,exam_data:data,updated_at:new Date().toISOString()}):await supabase.from("saved_exams").delete().eq("user_id",user);if(r.error)throw r.error;Pending(data);});queue.current=task;return task;}
- useEffect(()=>{if(!loaded||view!=="exam"||done||saving||!active||finishing.current)return;const data=snapshot();if(!data)return;const id=setTimeout(()=>{if(!finishing.current)persist(data).catch(e=>M("No se pudo guardar automáticamente: "+e.message));},400);return()=>clearTimeout(id);},[loaded,view,done,saving,active,qs,answers,mode,kind,penalty]);
- const currentSnapshot=useRef<Saved|null>(null);currentSnapshot.current=snapshot();
- useEffect(()=>{if(!loaded||view!=="exam"||done||saving||!active)return;const id=setInterval(()=>{const data=currentSnapshot.current;if(data&&!finishing.current)persist(data).catch(e=>M("No se pudo guardar: "+e.message));},15000);return()=>clearInterval(id);},[loaded,view,done,saving,active]);
- async function saveExit(){const data=snapshot();if(!data||saving)return;Saving(true);try{await persist(data);V("library");M("Examen guardado correctamente.");}catch(e:any){M("No se pudo guardar: "+e.message);}finally{Saving(false);}}
- function resume(){if(!pending||saving)return;finishing.current=false;timed.current=pending.timed;Active(pending.active);Qs(pending.qs);A(pending.answers);Mode(pending.mode);Kind(pending.kind);Penalty(pending.penalty);Seconds(pending.seconds);Done(false);Score(null);M("");V("exam");}
- async function discard(){if(!confirm("¿Descartar el examen pendiente?"))return;Saving(true);try{await persist(null);}catch(e:any){M(e.message);}finally{Saving(false);}}
+ useEffect(()=>{
+  let alive=true;Pending(null);Loaded(false);
+  if(uid){
+   supabase.from("saved_exams").select("exam_data").eq("user_id",uid).maybeSingle().then(({data,error})=>{
+    if(!alive)return;
+    if(error){M("No se pudo consultar el examen pendiente: "+error.message);return;}
+    Pending(data?.exam_data as Saved||null);Loaded(true);
+   });
+  }
+  return()=>{alive=false;};
+ },[uid]);
 
- async function refresh(){const [t,r,e]=await Promise.all([supabase.from("tests").select("*").order("created_at",{ascending:false}),allRows("results",uid),supabase.from("question_errors").select("*")]);Tests(t.data||[]);Results(r.data||[]);if(e.error)M(e.error.message);else Errors(e.data||[]);}
- async function auth(e:React.FormEvent){e.preventDefault();const x=signup?await supabase.auth.signUp({email,password}):await supabase.auth.signInWithPassword({email,password});M(x.error?.message|| (signup?"Cuenta creada. Revisa tu correo si se solicita confirmación.":""))}
- async function readFile(file?:File){if(!file)return;Material("");Draft([]);Source(file.name);Title(file.name.replace(/\.[^.]+$/,""));M("Leyendo documento…");try{let text="";if(file.name.toLowerCase().endsWith(".pdf")){const pdfjs=await import("pdfjs-dist");pdfjs.GlobalWorkerOptions.workerSrc=`https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;const pdf=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;let pages=[];for(let i=1;i<=pdf.numPages;i++){const p=await pdf.getPage(i),c=await p.getTextContent();pages.push(c.items.map((x:any)=>(x.str||"")+(x.hasEOL?"\n":" ")).join(""))}text=pages.join("\n")}else if(file.name.toLowerCase().endsWith(".docx")){const mammoth=await import("mammoth/mammoth.browser");text=(await mammoth.extractRawText({arrayBuffer:await file.arrayBuffer()})).value}else if(file.name.toLowerCase().endsWith(".txt"))text=await file.text();else throw Error("Formato no válido. Usa PDF, DOCX o TXT.");if(text.trim().length<20)throw Error("No se ha extraído texto suficiente. Si el PDF es un escaneo, necesita OCR.");if(text.length>90000)throw Error("Documento demasiado largo. Divídelo en partes.");Material(text);M(`Documento leído: ${text.length.toLocaleString("es-ES")} caracteres.`)}catch(e:any){M(e.message)}}
- async function generate(){if(!token)return;Busy(true);try{const questions=parseTest(material);if(!questions.length)throw Error("No se detectaron preguntas numeradas con opciones A), B), C)… Prueba un TXT o Word con ese formato, o añade preguntas manualmente.");Draft(questions);M(`Detectadas ${questions.length} preguntas. Respuestas identificadas: ${questions.filter(q=>q.correctIndex>=0).length}. Revisa las soluciones.`)}catch(e:any){M(e.message)}finally{Busy(false)}}
- async function saveImport(){if(busy||!draft.length||draft.some(q=>q.correctIndex<0||q.correctIndex>=q.options.length||!q.question.trim()||q.options.some(o=>!o.trim())))return;Busy(true);try{const saved=await supabase.from("tests").insert({title:title.trim()||"Test importado",source_name:source,questions:draft,category:importCategory});if(saved.error)throw saved.error;Draft([]);await refresh();LibraryCategory(importCategory);V("library");M(importCategory==="repaso"?"Test de repaso importado correctamente.":"Test normal importado correctamente.")}catch(e:any){M(e.message)}finally{Busy(false)}}
- function start(t:T,questions:Q[],type:string,minutes:number){if(!loaded||saving){M("Espera a que se cargue el guardado.");return;}if(pending&&!confirm("Hay un examen pendiente. ¿Quieres sustituirlo?"))return;finishing.current=false;timed.current=minutes>0;Kind(type);Active(t);Qs(questions);A({});Done(false);Score(null);Seconds(minutes*60);V("exam");}
- function open(t:T){start(t,shuffle?randomize(t.questions):[...t.questions],"normal",limit);}
- function startDaily(){if(pool.length<dailyCount){M(`Solo hay ${pool.length} preguntas distintas. Elige una cantidad menor.`);return;}const date=dailyDate();const seed=date+session.user.id;const ordered=[...pool].sort((a,b)=>keyOf(a).localeCompare(keyOf(b)));const arr=seeded(ordered,seed).slice(0,dailyCount).map(q=>{const order=seeded(q.options.map((_,i)=>i),seed+keyOf(q));return {...q,options:order.map(i=>q.options[i]),correctIndex:order.indexOf(q.correctIndex)};});Mode(dailyMode);M("");start({id:"",title:`Reto diario · ${date}`,source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",dailyCount);}
- function startSpecial(type:string){let arr=type==="errors"?errors.map(e=>({question:e.question,options:e.options,correctIndex:e.correct_index,explanation:e.explanation||""})):pool;if(!arr.length){M("No hay preguntas disponibles.");return;}if(type==="sim"&&arr.length<simCount){M(`Solo hay ${arr.length} preguntas distintas. Elige una cantidad menor.`);return;}arr=randomize(arr);if(type==="sim"){arr=arr.slice(0,simCount);if(mix)arr=arr.map(q=>{const order=randomize(q.options.map((_,i)=>i));return {...q,options:order.map(i=>q.options[i]),correctIndex:order.indexOf(q.correctIndex)};});}if(type==="sim")Mode("exam");start({id:"",title:type==="sim"?"Simulacro de examen":"Test de errores",source_name:"",questions:arr,created_at:new Date().toISOString()},arr,type,type==="sim"?simTime:0);}
- async function finish(){if(done||!active||finishing.current||saving)return;finishing.current=true;Done(true);const valid=qs.filter(q=>q.correctIndex>=0),correct=qs.reduce((n,q,i)=>n+(q.correctIndex>=0&&answers[i]===q.correctIndex?1:0),0),wrong=qs.filter((q,i)=>q.correctIndex>=0&&answers[i]!==undefined&&answers[i]!==q.correctIndex).length,blank=valid.length-correct-wrong,grade=valid.length?Math.round(Math.max(0,correct-wrong*(kind==="sim"?penalty:0))/valid.length*1000)/100:0;Score({correct,total:valid.length||qs.length,grade,wrong,blank});
+ function snapshot():Saved|null{
+  return active?{active,qs,answers,mode,kind,seconds,timed:timed.current,penalty}:null;
+ }
 
- try{const current=await supabase.from("question_errors").select("*");if(current.error)throw current.error;const known=new Map<string,ErrorRow>((current.data||[]).map((e:ErrorRow)=>[e.question_key,e]));const seen=new Set<string>();for(let i=0;i<qs.length;i++){const q=qs[i],key=keyOf(q);if(seen.has(key)||q.correctIndex<0||answers[i]===undefined)continue;seen.add(key);const old=known.get(key);if(answers[i]!==q.correctIndex){const r=await supabase.from("question_errors").upsert({user_id:session.user.id,question_key:key,question:q.question,options:q.options,correct_index:q.correctIndex,explanation:q.explanation,source_title:active.title,times_failed:(old?.times_failed||0)+1,consecutive_correct:0,updated_at:new Date().toISOString()},{onConflict:"user_id,question_key"});if(r.error)throw r.error;}else if(old&&kind==="errors"){const streak=old.consecutive_correct+1;const r=streak>=2?await supabase.from("question_errors").delete().eq("question_key",key):await supabase.from("question_errors").update({consecutive_correct:streak}).eq("question_key",key);if(r.error)throw r.error;}}}catch(e:any){M("No se pudieron guardar todos los errores: "+e.message);}
-  if(kind==="daily"){const entry:R={id:String(Date.now()),test_title:active.title,score:grade,correct,total:valid.length||qs.length,created_at:new Date().toISOString()};const next=[entry,...dailyHistory].slice(0,365);DailyHistory(next);try{localStorage.setItem("daily-history-"+session.user.id,JSON.stringify(next));}catch{M("No se pudo guardar el historial diario en este navegador.");}}
-  let resultId:string|null=null; if(kind==="normal"){const r=await supabase.from("results").insert({test_id:active.id,test_title:active.title,score:grade,correct,total:valid.length||qs.length}).select("id").single();if(r.error)M("No se pudo guardar el resultado: "+r.error.message);else resultId=r.data.id;} if(uid&&(kind!=="normal"||resultId)){try{const r=await supabase.from("study_activity").insert({user_id:uid,result_id:resultId,study_date:localDay(new Date()),test_title:active.title,test_type:kind,score:grade,correct,incorrect:wrong,unanswered:blank,total:valid.length||qs.length}).select().single();if(r.error)throw r.error;Activities(prev=>[r.data as Activity,...prev]);}catch(e:any){M("No se pudo registrar el test en el calendario: "+e.message);}}try{await persist(null);}catch(e:any){M("No se pudo eliminar el examen pendiente: "+e.message);}await refresh();}
+ function persist(data:Saved|null){
+  const user=uid;
+  const task=queue.current.catch(()=>{}).then(async()=>{
+   if(!user)throw Error("Sesión no disponible");
+   const r=data?await supabase.from("saved_exams").upsert({user_id:user,exam_data:data,updated_at:new Date().toISOString()}):await supabase.from("saved_exams").delete().eq("user_id",user);
+   if(r.error)throw r.error;
+   Pending(data);
+  });
+  queue.current=task;return task;
+ }
+
+ useEffect(()=>{
+  if(!loaded||view!=="exam"||done||saving||!active||finishing.current)return;
+  const data=snapshot();if(!data)return;
+  const id=setTimeout(()=>{if(!finishing.current)persist(data).catch(e=>M("No se pudo guardar automáticamente: "+e.message));},400);
+  return()=>clearTimeout(id);
+ },[loaded,view,done,saving,active,qs,answers,mode,kind,penalty]);
+
+ const currentSnapshot=useRef<Saved|null>(null);
+ currentSnapshot.current=snapshot();
+
+ useEffect(()=>{
+  if(!loaded||view!=="exam"||done||saving||!active)return;
+  const id=setInterval(()=>{
+   const data=currentSnapshot.current;
+   if(data&&!finishing.current)persist(data).catch(e=>M("No se pudo guardar: "+e.message));
+  },15000);
+  return()=>clearInterval(id);
+ },[loaded,view,done,saving,active]);
+
+ async function saveExit(){
+  const data=snapshot();if(!data||saving)return;
+  Saving(true);
+  try{await persist(data);V("library");M("Examen guardado correctamente.");}
+  catch(e:any){M("No se pudo guardar: "+e.message);}
+  finally{Saving(false);}
+ }
+
+ function resume(){
+  if(!pending||saving)return;
+  finishing.current=false;timed.current=pending.timed;
+  Active(pending.active);Qs(pending.qs);A(pending.answers);Mode(pending.mode);
+  Kind(pending.kind);Penalty(pending.penalty);Seconds(pending.seconds);
+  Done(false);Score(null);M("");V("exam");
+ }
+
+ async function discard(){
+  if(!confirm("¿Descartar el examen pendiente?"))return;
+  Saving(true);
+  try{await persist(null);}
+  catch(e:any){M(e.message);}
+  finally{Saving(false);}
+ }
+
+ async function refresh(){
+  const [t,r,e]=await Promise.all([
+   supabase.from("tests").select("*").order("created_at",{ascending:false}),
+   allRows("results",uid),
+   supabase.from("question_errors").select("*")
+  ]);
+  Tests(t.data||[]);Results(r.data||[]);
+  if(e.error)M(e.error.message);else Errors(e.data||[]);
+ }
+
+ async function auth(e:React.FormEvent){
+  e.preventDefault();
+  const x=signup?await supabase.auth.signUp({email,password}):await supabase.auth.signInWithPassword({email,password});
+  M(x.error?.message||(signup?"Cuenta creada. Revisa tu correo si se solicita confirmación.":""));
+ }
+
+ async function readFile(file?:File){
+  if(!file||busy)return;
+  pdfQuestions.current=null;
+  Material("");Draft([]);Source(file.name);
+  Title(file.name.replace(/\.[^.]+$/,""));
+  M("Leyendo documento…");Busy(true);
+  try{
+   let text="";
+   if(file.name.toLowerCase().endsWith(".pdf")){
+    const pdfjs=await import("pdfjs-dist");
+    pdfjs.GlobalWorkerOptions.workerSrc=`https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
+    const pdf=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;
+    const pages:string[]=[],lines:PDFLine[]=[];
+    let visualOK=true;
+    try{
+     for(let i=1;i<=pdf.numPages;i++){
+      const p=await pdf.getPage(i),c=await p.getTextContent();
+      pages.push(c.items.map((x:any)=>(x.str||"")+(x.hasEOL?"\n":" ")).join(""));
+      if(visualOK){
+       try{lines.push(...await readUnderlinedPage(p,c));}
+       catch{visualOK=false;}
+      }
+     }
+    }finally{await pdf.destroy();}
+    text=pages.join("\n");
+    if(visualOK)pdfQuestions.current=questionsFromUnderlines(lines);
+    if(pdfQuestions.current){
+     const old=parseTest(text);
+     if(old.length>0&&old.length!==pdfQuestions.current.length)pdfQuestions.current=null;
+    }
+   }else if(file.name.toLowerCase().endsWith(".docx")){
+    const mammoth=await import("mammoth/mammoth.browser");
+    text=(await mammoth.extractRawText({arrayBuffer:await file.arrayBuffer()})).value;
+   }else if(file.name.toLowerCase().endsWith(".txt")){
+    text=await file.text();
+   }else throw Error("Formato no válido. Usa PDF, DOCX o TXT.");
+   if(text.trim().length<20)throw Error("No se ha extraído texto suficiente. Si el PDF es un escaneo, necesita OCR.");
+   if(text.length>90000)throw Error("Documento demasiado largo. Divídelo en partes.");
+   Material(text);
+   M(pdfQuestions.current?`PDF leído: ${pdfQuestions.current.length} respuestas subrayadas detectadas.`:`Documento leído: ${text.length.toLocaleString("es-ES")} caracteres.`);
+  }catch(e:any){pdfQuestions.current=null;M(e.message);}
+  finally{Busy(false);}
+ }
+
+ async function generate(){
+  if(!token)return;
+  Busy(true);
+  try{
+   const questions=pdfQuestions.current||parseTest(material);
+   if(!questions.length)throw Error("No se detectaron preguntas numeradas con opciones A), B), C)… Prueba un TXT o Word con ese formato, o añade preguntas manualmente.");
+   Draft(questions);
+   M(`Detectadas ${questions.length} preguntas. Respuestas identificadas: ${questions.filter(q=>q.correctIndex>=0).length}. Revisa las soluciones.`);
+  }catch(e:any){M(e.message);}
+  finally{Busy(false);}
+ }
+
+ async function saveImport(){
+  if(busy||!draft.length||draft.some(q=>q.correctIndex<0||q.correctIndex>=q.options.length||!q.question.trim()||q.options.some(o=>!o.trim())))return;
+  Busy(true);
+  try{
+   const saved=await supabase.from("tests").insert({title:title.trim()||"Test importado",source_name:source,questions:draft,category:importCategory});
+   if(saved.error)throw saved.error;
+   Draft([]);await refresh();LibraryCategory(importCategory);V("library");
+   M(importCategory==="repaso"?"Test de repaso importado correctamente.":"Test normal importado correctamente.");
+  }catch(e:any){M(e.message);}
+  finally{Busy(false);}
+ }
+
+ function start(t:T,questions:Q[],type:string,minutes:number){
+  if(!loaded||saving){M("Espera a que se cargue el guardado.");return;}
+  if(pending&&!confirm("Hay un examen pendiente. ¿Quieres sustituirlo?"))return;
+  finishing.current=false;timed.current=minutes>0;Kind(type);Active(t);Qs(questions);A({});
+  Done(false);Score(null);Seconds(minutes*60);V("exam");
+ }
+
+ function open(t:T){
+  start(t,shuffle?randomize(t.questions):[...t.questions],"normal",limit);
+ }
+
+ function startDaily(){
+  if(pool.length<dailyCount){M(`Solo hay ${pool.length} preguntas distintas. Elige una cantidad menor.`);return;}
+  const date=dailyDate(),seed=date+session.user.id;
+  const ordered=[...pool].sort((a,b)=>keyOf(a).localeCompare(keyOf(b)));
+  const arr=seeded(ordered,seed).slice(0,dailyCount).map(q=>{
+   const order=seeded(q.options.map((_,i)=>i),seed+keyOf(q));
+   return {...q,options:order.map(i=>q.options[i]),correctIndex:order.indexOf(q.correctIndex)};
+  });
+  Mode(dailyMode);M("");
+  start({id:"",title:`Reto diario · ${date}`,source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",dailyCount);
+ }
+
+ function startSpecial(type:string){
+  let arr=type==="errors"?errors.map(e=>({question:e.question,options:e.options,correctIndex:e.correct_index,explanation:e.explanation||""})):pool;
+  if(!arr.length){M("No hay preguntas disponibles.");return;}
+  if(type==="sim"&&arr.length<simCount){M(`Solo hay ${arr.length} preguntas distintas. Elige una cantidad menor.`);return;}
+  arr=randomize(arr);
+  if(type==="sim"){
+   arr=arr.slice(0,simCount);
+   if(mix)arr=arr.map(q=>{
+    const order=randomize(q.options.map((_,i)=>i));
+    return {...q,options:order.map(i=>q.options[i]),correctIndex:order.indexOf(q.correctIndex)};
+   });
+   Mode("exam");
+  }
+  start({id:"",title:type==="sim"?"Simulacro de examen":"Test de errores",source_name:"",questions:arr,created_at:new Date().toISOString()},arr,type,type==="sim"?simTime:0);
+ }
+
+ async function finish(){
+  if(done||!active||finishing.current||saving)return;
+  finishing.current=true;Done(true);
+  const valid=qs.filter(q=>q.correctIndex>=0);
+  const correct=qs.reduce((n,q,i)=>n+(q.correctIndex>=0&&answers[i]===q.correctIndex?1:0),0);
+  const wrong=qs.filter((q,i)=>q.correctIndex>=0&&answers[i]!==undefined&&answers[i]!==q.correctIndex).length;
+  const blank=valid.length-correct-wrong;
+  const grade=valid.length?Math.round(Math.max(0,correct-wrong*(kind==="sim"?penalty:0))/valid.length*1000)/100:0;
+  Score({correct,total:valid.length||qs.length,grade,wrong,blank});
+  try{
+   const current=await supabase.from("question_errors").select("*");
+   if(current.error)throw current.error;
+   const known=new Map<string,ErrorRow>((current.data||[]).map((e:ErrorRow)=>[e.question_key,e]));
+   const seen=new Set<string>();
+   for(let i=0;i<qs.length;i++){
+    const q=qs[i],key=keyOf(q);
+    if(seen.has(key)||q.correctIndex<0||answers[i]===undefined)continue;
+    seen.add(key);
+    const old=known.get(key);
+    if(answers[i]!==q.correctIndex){
+     const r=await supabase.from("question_errors").upsert({user_id:session.user.id,question_key:key,question:q.question,options:q.options,correct_index:q.correctIndex,explanation:q.explanation,source_title:active.title,times_failed:(old?.times_failed||0)+1,consecutive_correct:0,updated_at:new Date().toISOString()},{onConflict:"user_id,question_key"});
+     if(r.error)throw r.error;
+    }else if(old&&kind==="errors"){
+     const streak=old.consecutive_correct+1;
+     const r=streak>=2?await supabase.from("question_errors").delete().eq("question_key",key):await supabase.from("question_errors").update({consecutive_correct:streak}).eq("question_key",key);
+     if(r.error)throw r.error;
+    }
+   }
+  }catch(e:any){M("No se pudieron guardar todos los errores: "+e.message);}
+  if(kind==="daily"){
+   const entry:R={id:String(Date.now()),test_title:active.title,score:grade,correct,total:valid.length||qs.length,created_at:new Date().toISOString()};
+   const next=[entry,...dailyHistory].slice(0,365);DailyHistory(next);
+   try{localStorage.setItem("daily-history-"+session.user.id,JSON.stringify(next));}
+   catch{M("No se pudo guardar el historial diario en este navegador.");}
+  }
+  let resultId:string|null=null;
+  if(kind==="normal"){
+   const r=await supabase.from("results").insert({test_id:active.id,test_title:active.title,score:grade,correct,total:valid.length||qs.length}).select("id").single();
+   if(r.error)M("No se pudo guardar el resultado: "+r.error.message);else resultId=r.data.id;
+  }
+  if(uid&&(kind!=="normal"||resultId)){
+   try{
+    const r=await supabase.from("study_activity").insert({user_id:uid,result_id:resultId,study_date:localDay(new Date()),test_title:active.title,test_type:kind,score:grade,correct,incorrect:wrong,unanswered:blank,total:valid.length||qs.length}).select().single();
+    if(r.error)throw r.error;
+    Activities(prev=>[r.data as Activity,...prev]);
+   }catch(e:any){M("No se pudo registrar el test en el calendario: "+e.message);}
+  }
+  try{await persist(null);}catch(e:any){M("No se pudo eliminar el examen pendiente: "+e.message);}
+  await refresh();
+ }
+
  latestFinish.current=finish;
+
  async function changeCategory(t:T){
   if(!uid||changingCategory)return;
   const next:TestCategory=categoryOf(t)==="normal"?"repaso":"normal";
   if(!confirm(`¿Mover «${t.title}» a ${next==="repaso"?"Test de repaso":"Test normales"}? Se conservarán sus preguntas y resultados.`))return;
   ChangingCategory(t.id);
-  try{const r=await supabase.from("tests").update({category:next}).eq("id",t.id).eq("user_id",uid).select("id,category").maybeSingle();if(r.error)throw r.error;if(!r.data||r.data.category!==next)throw Error("No se pudo cambiar la categoría. Revisa los permisos de Supabase.");Tests(prev=>prev.map(x=>x.id===t.id?{...x,category:next}:x));M(next==="repaso"?"Test movido a Test de repaso.":"Test movido a Test normales.");}catch(e:any){M("No se pudo cambiar la categoría: "+e.message);}finally{ChangingCategory(null);}
+  try{
+   const r=await supabase.from("tests").update({category:next}).eq("id",t.id).eq("user_id",uid).select("id,category").maybeSingle();
+   if(r.error)throw r.error;
+   if(!r.data||r.data.category!==next)throw Error("No se pudo cambiar la categoría. Revisa los permisos de Supabase.");
+   Tests(prev=>prev.map(x=>x.id===t.id?{...x,category:next}:x));
+   M(next==="repaso"?"Test movido a Test de repaso.":"Test movido a Test normales.");
+  }catch(e:any){M("No se pudo cambiar la categoría: "+e.message);}
+  finally{ChangingCategory(null);}
  }
- async function del(id:string){if(confirm("¿Borrar este test?")){await supabase.from("tests").delete().eq("id",id);refresh()}}
+
+ async function del(id:string){
+  if(confirm("¿Borrar este test?")){
+   await supabase.from("tests").delete().eq("id",id);
+   refresh();
+  }
+ }
+
  const attempts=[...activities,...results.filter(r=>!activities.some(a=>a.result_id===r.id)).map(r=>({...r,study_date:localDay(new Date(r.created_at)),test_type:"normal"}))];
  const days=Array.from(new Set([...studyDays,...attempts.map(a=>a.study_date)])).sort();
- let longest=0,run=0,last=0;for(const day of days){const n=Date.parse(day)/86400000;run=n===last+1?run+1:1;longest=Math.max(longest,run);last=n;}
- const n=attempts.length, high=attempts.filter(a=>Number(a.score)>=9).length, perfect=attempts.filter(a=>Number(a.score)===10).length, reviewed=activities.filter(a=>a.test_type==="errors").reduce((sum,a)=>sum+Number(a.correct||0),0);
- const medals=[{icon:"🌱",name:"El primer paso",value:n,target:1,desc:"Completar el primer test"},{icon:"🥉",name:"En marcha",value:n,target:10,desc:"Completar 10 tests"},{icon:"🥈",name:"Imparable",value:n,target:25,desc:"Completar 25 tests"},{icon:"🥇",name:"Esfuerzo de oro",value:n,target:50,desc:"Completar 50 tests"},{icon:"🏆",name:"Camino a la plaza",value:n,target:100,desc:"Completar 100 tests"},{icon:"🎯",name:"Puntería perfecta",value:perfect,target:1,desc:"Conseguir un 10"},{icon:"🔥",name:"Constancia",value:longest,target:7,desc:"Estudiar 7 días seguidos"},{icon:"💎",name:"Brillante",value:high,target:5,desc:"Conseguir 5 notas de 9 o más"},{icon:"🧠",name:"De los errores se aprende",value:reviewed,target:50,desc:"Sumar 50 aciertos en repasos de errores"},{icon:"👑",name:"Nada te detiene",value:n,target:200,desc:"Completar 200 tests"},{icon:"📚",name:"Disciplina",value:days.length,target:30,desc:"Estudiar 30 días diferentes"}];
+ let longest=0,run=0,last=0;
+ for(const day of days){const n=Date.parse(day)/86400000;run=n===last+1?run+1:1;longest=Math.max(longest,run);last=n;}
+ const n=attempts.length,high=attempts.filter(a=>Number(a.score)>=9).length,perfect=attempts.filter(a=>Number(a.score)===10).length,reviewed=activities.filter(a=>a.test_type==="errors").reduce((sum,a)=>sum+Number(a.correct||0),0);
+ const medals=[
+  {icon:"🌱",name:"El primer paso",value:n,target:1,desc:"Completar el primer test"},
+  {icon:"🥉",name:"En marcha",value:n,target:10,desc:"Completar 10 tests"},
+  {icon:"🥈",name:"Imparable",value:n,target:25,desc:"Completar 25 tests"},
+  {icon:"🥇",name:"Esfuerzo de oro",value:n,target:50,desc:"Completar 50 tests"},
+  {icon:"🏆",name:"Camino a la plaza",value:n,target:100,desc:"Completar 100 tests"},
+  {icon:"🎯",name:"Puntería perfecta",value:perfect,target:1,desc:"Conseguir un 10"},
+  {icon:"🔥",name:"Constancia",value:longest,target:7,desc:"Estudiar 7 días seguidos"},
+  {icon:"💎",name:"Brillante",value:high,target:5,desc:"Conseguir 5 notas de 9 o más"},
+  {icon:"🧠",name:"De los errores se aprende",value:reviewed,target:50,desc:"Sumar 50 aciertos en repasos de errores"},
+  {icon:"👑",name:"Nada te detiene",value:n,target:200,desc:"Completar 200 tests"},
+  {icon:"📚",name:"Disciplina",value:days.length,target:30,desc:"Estudiar 30 días diferentes"}
+ ];
  medals.push({icon:"💜",name:"Orgullosa de ti",value:medals.filter(m=>m.value>=m.target).length,target:11,desc:"Desbloquear los demás logros"});
  const unlocked=medals.filter(m=>m.value>=m.target).length,xp=n*25;
  const levels=[0,100,250,500,1000,2500,5000],names=["Comienza tu sueño","Pequeños grandes pasos","Construyendo tu futuro","Más fuerte cada día","Imparable","Tu plaza te espera","A por tu sueño"];
  const level=levels.filter(x=>xp>=x).length,next=levels[level];
- const previousMedals=useRef<{user:string;count:number}|null>(null);const [celebrate,Celebrate]=useState(false);
- useEffect(()=>{if(!uid||!calendarReady){previousMedals.current=null;return;}const prev=previousMedals.current;previousMedals.current={user:uid,count:unlocked};if(prev!==null&&prev.user===uid&&unlocked>prev.count){Celebrate(true);const timer=setTimeout(()=>Celebrate(false),4500);return()=>{clearTimeout(timer);Celebrate(false);};}},[uid,calendarReady,unlocked]);
+
+ useEffect(()=>{
+  if(!uid||!calendarReady){previousMedals.current=null;return;}
+  const prev=previousMedals.current;
+  previousMedals.current={user:uid,count:unlocked};
+  if(prev!==null&&prev.user===uid&&unlocked>prev.count){
+   Celebrate(true);
+   const timer=setTimeout(()=>Celebrate(false),4500);
+   return()=>{clearTimeout(timer);Celebrate(false);};
+  }
+ },[uid,calendarReady,unlocked]);
+
  if(!ready)return <main className="center">Cargando El rincón de Lucía…</main>;
- if(!session)return <main className="auth"><div className="logo">MA</div><p className="eyebrow">TU ESPACIO DE ESTUDIO</p><h1>Mi Academia</h1><p className="muted">Tus temarios, tus exámenes, tu progreso.</p><form className="authbox" onSubmit={auth}><h2>{signup?"Crear cuenta":"Bienvenida de nuevo"}</h2><label>Correo<input type="email" required value={email} onChange={e=>E(e.target.value)}/></label><label>Contraseña<input type="password" minLength={8} required value={password} onChange={e=>P(e.target.value)}/></label><button className="primary full">{signup?"Registrarme":"Entrar"}</button><button type="button" className="link" onClick={()=>Signup(!signup)}>{signup?"Ya tengo cuenta":"Crear una cuenta"}</button>{msg&&<p className="notice">{msg}</p>}</form></main>;
- return <div className="shell"><aside><div className="brand"><span className="logo sm">MA</span> Mi Academia</div><button onClick={()=>V("library")} className={view==="library"?"nav active":"nav"}>▦ Mi biblioteca</button><button onClick={()=>newTest()} className={view==="create"?"nav active":"nav"}>＋ Crear examen</button><button onClick={()=>V("results")} className={view==="results"?"nav active":"nav"}>▤ Mi progreso</button><button className="nav" onClick={()=>V("errors")}>↻ Test de errores</button><button className="nav" onClick={()=>V("sim")}>⤨ Simulacro de examen</button><button className={view==="daily"?"nav active":"nav"} onClick={()=>V("daily")}>🎯 Reto diario</button><button className={view==="calendar"?"nav active":"nav"} onClick={()=>V("calendar")}>📅 Mi calendario</button><button className={view==="backup"?"nav active":"nav"} onClick={()=>V("backup")}>🛡 Copia de seguridad</button><button className={view==="achievements"?"nav active":"nav"} onClick={()=>V("achievements")}>🏆 Mis logros</button><button className={view==="audio"?"nav active":"nav"} onClick={()=>V("audio")}>🎧 Mi rincón de audio</button><div className="account"><small>{session.user.email}</small><button onClick={()=>supabase.auth.signOut()}>Cerrar sesión</button></div></aside>
- <main className="main"><header><div><p className="eyebrow">TU ESPACIO PERSONAL</p><h1>{view==="library"?"Mi biblioteca":view==="create"?"Crear un examen":view==="exam"?"Examen":view==="errors"?"Test de errores":view==="sim"?"Simulacro de examen":view==="daily"?"Reto diario":view==="calendar"?"Mi calendario":view==="backup"?"Copia de seguridad":view==="achievements"?"Mis logros":view==="audio"?"Mi rincón de audio":"Mi progreso"}</h1></div><span className="avatar">M</span></header>{msg&&<p className="notice">{msg} <button onClick={()=>M("")}>×</button></p>}
- {celebrate&&<div role="status" className="hero" style={{marginBottom:16}}><style>{`@keyframes luciaConfetti{from{transform:translateY(-15px);opacity:1}to{transform:translateY(25px) rotate(35deg);opacity:0}} @media(prefers-reduced-motion:reduce){.lucia-confetti{animation:none!important}}`}</style><div aria-hidden="true" className="lucia-confetti" style={{animation:"luciaConfetti 2s infinite"}}>🎉 ✨ 💜 🎊 ✨</div><h2>¡Nuevo logro desbloqueado!</h2><p>Estoy orgullosa de cada paso que das. — Carol Glez</p><button onClick={()=>{V("achievements");Celebrate(false);}}>Ver mis logros</button></div>}
- {view==="audio"&&<AudioReader/>}
- {view==="achievements"&&<><div className="hero"><p className="eyebrow">CADA PASO CUENTA</p><h2>Nivel {level} · {names[level-1]}</h2><p>{xp} XP · 25 XP por examen completado</p><progress value={next?xp-levels[level-1]:1} max={next?next-levels[level-1]:1} style={{width:"100%",accentColor:"#c4b5fd"}}/><p>{next?`${next-xp} XP para el siguiente nivel`:"¡Nivel máximo alcanzado!"}</p></div><section className="panel" style={{marginTop:16}}><h2>🏆 {unlocked} de {medals.length} logros desbloqueados</h2><progress value={unlocked} max={medals.length} style={{width:"100%",accentColor:"#6940D9"}}/><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,marginTop:16}}>{medals.map(m=><article key={m.name} style={{border:"1px solid #ddd6fe",borderRadius:16,padding:16,opacity:m.value>=m.target?1:.75}}><div style={{fontSize:32}}>{m.value>=m.target?m.icon:"🔒"}</div><h3>{m.name}</h3><p>{m.desc}</p><progress value={Math.min(m.value,m.target)} max={m.target} style={{width:"100%",accentColor:"#6940D9"}}/><small>{Math.min(m.value,m.target)} / {m.target}</small>{m.value>=m.target&&<details><summary>💌 Tu recompensa</summary><p>{m.name==="Esfuerzo de oro"?"Ojalá pudieras verte con los mismos ojos con los que yo te veo. Estoy muy orgullosa de ti.":`Cada paso cuenta, Lucía. ${m.name}: un motivo más para celebrar tu esfuerzo. Estoy a tu lado.`}</p><i>Con todo mi cariño, Carol Glez.</i></details>}</article>)}</div><p className="muted">Tus logros se calculan con tu historial guardado. Si eliminas resultados o reinicias el progreso, se recalculan. Descansar no resta puntos.</p></section></>}
- {view==="backup"&&<section className="panel"><h2>🛡 Protege tu esfuerzo</h2><p>Guarda tus tests, resultados, errores, calendario, retos diarios de este navegador y examen pendiente en un archivo JSON.</p><div className="actions"><button className="primary" disabled={backupBusy||saving||calendarBusy||!calendarReady||!loaded} onClick={downloadBackup}>{backupBusy?"Procesando…":"↓ Descargar copia de seguridad"}</button></div><hr/><h3>Restaurar copia de seguridad</h3><p>Recupera registros que faltan de esta misma cuenta, sin borrar ni sustituir los actuales. Descarga primero una copia actual.</p><label>Selecciona tu archivo JSON<input type="file" accept=".json,application/json" disabled={backupBusy||saving||calendarBusy||!calendarReady||!loaded} onChange={e=>{const file=e.target.files?.[0];e.target.value="";void restoreBackup(file);}}/></label><p className="muted">La copia contiene datos personales de estudio. Guárdala en un lugar privado. No incluye los PDF originales ni las contraseñas.</p></section>}
- {view==="library"&&<>{pending&&<section className="panel"><h2>💾 Tu examen pendiente</h2><p>{pending.active.title}</p><p>{Object.keys(pending.answers).length} de {pending.qs.length} preguntas respondidas · {pending.timed?Math.ceil(pending.seconds/60)+" min restantes":"Sin límite"}</p><div className="actions"><button className="primary" disabled={saving} onClick={resume}>Continuar examen</button><button disabled={saving} onClick={discard}>Descartar examen pendiente</button></div></section>}<div className="hero"><p className="eyebrow">TU PEQUEÑO RINCÓN, TU GRAN META</p><h2>¡A por tu plaza, Lucía! 💜</h2><p>{fraseDelDia()}</p><p style={{marginTop:12,fontStyle:"italic",fontSize:"0.85rem"}}>Con todo mi cariño, Carol Glez.</p></div><div className="stats"><div><small>Tests guardados</small><b>{tests.length}</b></div><div><small>Exámenes realizados</small><b>{results.length}</b></div><div><small>Nota media</small><b>{results.length?(results.reduce((n,r)=>n+Number(r.score),0)/results.length).toFixed(1):"—"}</b></div></div><div className="actions" role="group" aria-label="Categorías de tests" style={{display:"flex",flexWrap:"wrap",gap:10,margin:"16px 0"}}><button type="button" className={libraryCategory==="normal"?"primary":""} aria-pressed={libraryCategory==="normal"} onClick={()=>LibraryCategory("normal")}>📘 Test normales ({normalCount})</button><button type="button" className={libraryCategory==="repaso"?"primary":""} aria-pressed={libraryCategory==="repaso"} onClick={()=>LibraryCategory("repaso")}>🔄 Test de repaso ({reviewCount})</button></div><div className="heading"><div><h2>{libraryCategory==="normal"?"Test normales":"Test de repaso"}</h2><p className="muted">{libraryCategory==="normal"?"Practica los tests de tu temario.":"Refuerza lo estudiado con tus tests de repaso."}</p><label>Ordenar exámenes<select value={libraryOrder} onChange={e=>LibraryOrder(e.target.value)}><option value="desc">Número descendente</option><option value="asc">Número ascendente</option><option value="recent">Más recientes</option></select></label></div><button className="primary" onClick={()=>newTest()}>＋ Nuevo test</button></div>{visibleTests.length===0?<div className="empty"><h2>{libraryCategory==="normal"?"Todavía no hay test normales":"Todavía no hay test de repaso"}</h2><p>Importa un examen para añadirlo a esta categoría.</p><button className="primary" onClick={()=>newTest()}>{libraryCategory==="normal"?"Añadir test normal":"Añadir test de repaso"}</button></div>:<div className="cards">{visibleTests.map(t=><article className="test" key={t.id}><span className="pdf">{categoryOf(t)==="repaso"?"REPASO":"NORMAL"}</span><h3>{t.title}</h3><p>{t.questions?.length||0} preguntas · {new Date(t.created_at).toLocaleDateString("es-ES")}</p><div className="actions"><button className="primary" onClick={()=>open(t)}>Abrir test →</button><button disabled={changingCategory!==null} onClick={()=>changeCategory(t)}>{changingCategory===t.id?"Moviendo…":categoryOf(t)==="normal"?"Mover a repaso":"Mover a normales"}</button><button className="delete" disabled={changingCategory===t.id} onClick={()=>del(t.id)}>Borrar</button></div></article>)}</div>}</>}
- {view==="daily"&&<><section className="panel"><h2>🎯 El reto diario de Lucía</h2><p>Cada pregunta te acerca un poquito más a tu plaza.</p><p>{pool.length} preguntas distintas disponibles.</p><label>Número de preguntas<select value={dailyCount} onChange={e=>DailyCount(+e.target.value)}>{[20,50,100].map(n=><option key={n} value={n}>{n} preguntas · {n} minutos{n===50?" (recomendado)":""}</option>)}</select></label><label>Modo de corrección<select value={dailyMode} onChange={e=>DailyMode(e.target.value)}><option value="exam">Corregir al finalizar</option><option value="study">Corregir al responder</option></select></label><p className="muted">Preguntas y respuestas mezcladas. {dailyMode==="study"?"Corrección al responder":"Corrección al finalizar"}, sin penalización.</p><button className="primary" disabled={pool.length<dailyCount} onClick={startDaily}>Comenzar reto diario</button>{pool.length<dailyCount&&<p>Elige una cantidad menor o importa más preguntas.</p>}</section><section className="panel" style={{marginTop:16}}><h2>Historial de retos diarios</h2><p className="muted tiny">Guardado en este navegador.</p>{dailyHistory.length===0?<p>Todavía no has completado ningún reto.</p>:dailyHistory.map(r=><div className="history" key={r.id}><b>{r.test_title} · {r.total} preguntas</b><span>{new Date(r.created_at).toLocaleDateString("es-ES")}</span><strong>{r.score.toFixed(1)}/10</strong></div>)}</section></>}
- {view==="errors"&&<section className="panel"><h2>Repasar mis errores</h2><p>{errors.length} preguntas pendientes. Acertar dos veces en el repaso elimina la pregunta.</p><label>Modo de corrección<select value={mode} onChange={e=>Mode(e.target.value)}><option value="exam">Corregir al finalizar</option><option value="study">Corregir al responder</option></select></label><button className="primary" disabled={!errors.length} onClick={()=>startSpecial("errors")}>Iniciar test de errores</button></section>}
- {view==="sim"&&<section className="panel"><h2>Configurar simulacro</h2><p>{pool.length} preguntas distintas disponibles.</p><label>Número de preguntas<select value={simCount} onChange={e=>SimCount(+e.target.value)}>{[25,50,75,100].map(n=><option key={n}>{n}</option>)}</select></label><label>Tiempo<select value={simTime} onChange={e=>SimTime(+e.target.value)}>{[0,30,60,90,120].map(n=><option key={n} value={n}>{n?n+" minutos":"Sin límite"}</option>)}</select></label><label>Penalización por fallo<select value={penalty} onChange={e=>Penalty(+e.target.value)}>{[0,.25,1/3,.5].map(n=><option key={n} value={n}>{n===1/3?"1/3":n}</option>)}</select></label><label><input type="checkbox" checked={mix} onChange={e=>Mix(e.target.checked)}/> Mezclar respuestas</label><button className="primary" onClick={()=>startSpecial("sim")}>Comenzar simulacro</button></section>}
- {view==="create"&&<><div className="creategrid"><section className="panel"><h2>01 · {importing?"Sube tu test":"Sube tu temario"}</h2><p className="muted">PDF, Word (.docx) o texto (.txt).</p><label>Tipo de test<select value={importCategory} disabled={busy} onChange={e=>ImportCategory(e.target.value==="repaso"?"repaso":"normal")}><option value="normal">📘 Test normal</option><option value="repaso">🔄 Test de repaso</option></select></label><label className="drop"><input type="file" accept=".pdf,.docx,.txt" onChange={e=>readFile(e.target.files?.[0])}/><b>↑ Selecciona un documento</b><small>o arrástralo aquí</small></label>{source&&<p className="file">{source}</p>}<label>Nombre del examen<input value={title} onChange={e=>Title(e.target.value)} placeholder="Ej. Tema 1"/></label><p className="muted tiny">{material.length.toLocaleString("es-ES")} caracteres extraídos</p></section><section className="panel"><h2>02 · Configura tu examen</h2>{!importing&&<><label>Número de preguntas<select value={count} onChange={e=>Count(+e.target.value)}>{[10,20,30,50,100].map(n=><option key={n}>{n}</option>)}</select></label><label>Dificultad<select value={difficulty} onChange={e=>Difficulty(e.target.value)}><option value="mixta">Variada</option><option value="facil">Fácil</option><option value="media">Media</option><option value="alta">Difícil</option></select></label></>}{importing?<div className="tip">Se extraerán las preguntas y opciones originales. Revisa las soluciones antes de guardar.</div>:<div className="tip">✦ La IA generará cuatro opciones, una respuesta correcta y una explicación por pregunta.</div>}<button className="primary full" disabled={busy||material.length<(importing?20:100)} onClick={generate}>{busy?"Procesando…":importing?"Importar y revisar":"✦ Generar mi examen"}</button></section></div>{importing&&<section className="panel"><h2>Revisar test · {draft.length} preguntas</h2><p>Comprueba el texto y selecciona la respuesta correcta de cada pregunta. No se guardará hasta completar la revisión.</p>{draft.map((q,i)=><article className="question" key={i}><label>Pregunta {i+1}<textarea value={q.question} onChange={e=>Draft(d=>d.map((x,k)=>k===i?{...x,question:e.target.value}:x))}/></label>{q.options.map((o,j)=><label key={j}>Opción {String.fromCharCode(65+j)}<input value={o} onChange={e=>Draft(d=>d.map((x,k)=>k===i?{...x,options:x.options.map((v,l)=>l===j?e.target.value:v)}:x))}/></label>)}<label>Respuesta correcta<select value={q.correctIndex} onChange={e=>Draft(d=>d.map((x,k)=>k===i?{...x,correctIndex:Number(e.target.value)}:x))}><option value={-1}>Pendiente de confirmar</option>{q.options.map((o,j)=><option key={j} value={j}>{String.fromCharCode(65+j)} · {o}</option>)}</select></label><small>{q.explanation}</small><button onClick={()=>Draft(d=>d.filter((_,k)=>k!==i))}>Eliminar pregunta</button></article>)}<button onClick={()=>Draft(d=>[...d,{question:"",options:["","","",""],correctIndex:-1,explanation:"Respuesta revisada manualmente."}])}>+ Añadir pregunta manualmente</button><button className="primary full" disabled={busy||!draft.length||draft.some(q=>q.correctIndex<0||!q.question.trim()||q.options.some(o=>!o.trim()))} onClick={saveImport}>{importCategory==="repaso"?"Guardar test de repaso":"Guardar test normal"}</button></section>}</>}
- {view==="exam"&&active&&(!done?<><div className="examtop"><div><span className="eyebrow">EXAMEN EN CURSO</span><h2>{active.title}</h2></div><div className="timer">{seconds?`${Math.floor(seconds/60).toString().padStart(2,"0")}:${(seconds%60).toString().padStart(2,"0")}`:"Sin límite"}</div></div><div className="actions" style={{margin:"12px 0"}}><button className="primary" disabled={saving||!loaded} onClick={saveExit}>{saving?"Guardando…":"💾 Guardar y salir"}</button></div>{kind==="errors"&&<div className="examconfig"><label>Modo<select value={mode} onChange={e=>Mode(e.target.value)}><option value="exam">Corregir al final</option><option value="study">Corregir al responder</option></select></label></div>}{kind==="normal"&&<div className="examconfig"><label>Modo<select value={mode} onChange={e=>Mode(e.target.value)}><option value="exam">Corregir al final</option><option value="study">Corregir al responder</option></select></label><label>Orden<select value={shuffle?"yes":"no"} onChange={e=>Shuffle(e.target.value==="yes")}><option value="yes">Aleatorio (siguiente intento)</option><option value="no">Orden actual</option></select></label><label>Tiempo<select value={limit} onChange={e=>Limit(+e.target.value)}><option value={0}>Sin límite (siguiente intento)</option><option value={15}>15 min (siguiente intento)</option><option value={30}>30 min (siguiente intento)</option><option value={45}>45 min (siguiente intento)</option></select></label></div>}<div className="progress"><span>{Object.keys(answers).length} / {qs.length} respondidas</span><div><i style={{width:`${Object.keys(answers).length/qs.length*100}%`}}/></div></div>{qs.map((q,i)=><article className="question" key={i}><small>PREGUNTA {i+1}</small><h3>{q.question}</h3>{q.options.map((o,j)=><button disabled={saving||(mode==="study"&&answers[i]!==undefined)} className={`option ${answers[i]===j?"chosen":""} ${mode==="study"&&answers[i]!==undefined&&q.correctIndex===j?"right":""}`} style={mode==="study"&&answers[i]!==undefined?correctionStyle(j===q.correctIndex,answers[i]===j):undefined} onClick={()=>A(a=>({...a,[i]:j}))} key={j}><b>{String.fromCharCode(65+j)}</b>{o}</button>)}{mode==="study"&&answers[i]!==undefined&&<p className="tip">{answers[i]===q.correctIndex?"¡Correcto! ":"No es correcto. "}{q.explanation}</p>}</article>)}<div className="actions"><button className="primary" disabled={saving||!loaded} onClick={saveExit}>{saving?"Guardando…":"💾 Guardar y salir"}</button><button className="primary finish" disabled={saving} onClick={finish}>Terminar y corregir</button></div></>:<section className="panel score"><p className="eyebrow">EXAMEN FINALIZADO</p><h2>Tu resultado</h2><div className="grade">{score?.grade.toFixed(1)}/10</div><p>{score?.correct} aciertos de {score?.total} preguntas corregibles. {score?.wrong} fallos · {score?.blank} sin responder.</p>{qs.map((q,i)=><div className="review" key={i}><b>{i+1}. {q.question}</b><p>{answers[i]===undefined?"Sin responder":answers[i]===q.correctIndex?"¡Correcto!":"Respuesta incorrecta"}</p>{q.options.map((o,j)=><div key={j} className="option" style={{...correctionStyle(j===q.correctIndex,answers[i]===j),marginBottom:8,padding:12,borderRadius:8}}><b>{String.fromCharCode(65+j)}. </b>{o}{j===q.correctIndex?" ✓ Correcta":answers[i]===j?" ✗ Tu respuesta":""}</div>)}<small>{q.explanation}</small></div>)}<button className="primary" onClick={()=>V("library")}>Volver a mi biblioteca</button></section>)}
- {view==="results"&&<section className="panel"><h2>Mi progreso</h2><DominioTemas tests={tests} results={results}/><button disabled={calendarBusy||!calendarReady||saving} onClick={resetProgress} style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:10}}>↻ Reiniciar progreso</button><p className="muted">Conserva todos tus tests guardados.</p>{results.length===0?<p className="muted">Todavía no has realizado exámenes.</p>:results.map(r=><div className="history" key={r.id}><b>{r.test_title}</b><span>{new Date(r.created_at).toLocaleDateString("es-ES")}</span><strong>{Number(r.score).toFixed(1)}/10</strong><button disabled={calendarBusy||!calendarReady} onClick={()=>deleteResult(r)} style={{background:"#fee2e2",color:"#991b1b",padding:8,borderRadius:8}}>🗑 Eliminar resultado</button></div>)}</section>}
- {view==="calendar"&&<section className="panel"><h2>📅 Mi calendario de estudio</h2><p>Días estudiados este mes: {[...studied].filter(d=>d.startsWith(localDay(month).slice(0,7))).length} · 🔥 Racha: {streak} días</p><div className="actions"><button onClick={()=>Month(new Date(month.getFullYear(),month.getMonth()-1,1))}>←</button><b>{month.toLocaleDateString("es-ES",{month:"long",year:"numeric"})}</b><button onClick={()=>Month(new Date(month.getFullYear(),month.getMonth()+1,1))}>→</button></div><div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))",gap:4,margin:"16px 0"}}>{["L","M","X","J","V","S","D"].map(d=><b key={d} style={{textAlign:"center"}}>{d}</b>)}{Array.from({length:(month.getDay()+6)%7},(_,i)=><span key={"empty"+i}/>)}{Array.from({length:new Date(month.getFullYear(),month.getMonth()+1,0).getDate()},(_,i)=>{const d=localDay(new Date(month.getFullYear(),month.getMonth(),i+1));return <button key={d} onClick={()=>{Selected(d);PlanText(plans[d]||"");}} style={{padding:"10px 0",borderRadius:10,background:studied.has(d)?"#dcfce7":plans[d]?"#ffedd5":"#f3efff",color:"#30234d",border:selected===d?"2px solid #6942e8":"1px solid #ddd",fontWeight:d===today?800:400}}>{i+1}{studied.has(d)?" ✓":plans[d]?" •":""}</button>;})}</div><p>Verde: estudiado · Naranja: planificado · Borde morado: seleccionado</p><h3>{selected}</h3><label>Objetivo de estudio<input value={planText} onChange={e=>PlanText(e.target.value)} placeholder="Tema o tarea pendiente"/></label><div className="actions"><button className="primary" disabled={!calendarReady||calendarBusy} onClick={()=>saveCalendarDay(planText.trim())}>Guardar objetivo</button><button disabled={!calendarReady||calendarBusy||!plans[selected]} onClick={()=>saveCalendarDay("")} style={{padding:10,borderRadius:10,background:"#fee2e2",color:"#991b1b"}}>Eliminar objetivo</button><button disabled={!calendarReady||calendarBusy} onClick={()=>saveCalendarDay(undefined,!studyDays.includes(selected))}>{studyDays.includes(selected)?"Desmarcar día":"Marcar como estudiado"}</button></div><h3>Actividad del día</h3><p>{dayActivities.length} test realizados · Nota media: {dayActivities.length?(dayActivities.reduce((n,r)=>n+Number(r.score),0)/dayActivities.length).toFixed(2):"—"}</p>{dayActivities.map(r=><div key={r.id} style={{padding:12,borderBottom:"1px solid #ddd"}}><b>{r.test_title}</b><p>{r.test_type==="daily"?"Reto diario":r.test_type==="sim"?"Simulacro":r.test_type==="errors"?"Test de errores":"Test"} · Nota: {Number(r.score).toFixed(2)} / 10 · {r.correct} aciertos · {r.incorrect} errores · {r.unanswered} sin responder</p><button disabled={calendarBusy} onClick={()=>{DeleteTarget(r.id);DeleteMessage("");}} style={{padding:10,borderRadius:10,background:"#fee2e2",color:"#991b1b"}}>🗑 Eliminar registro</button>{deleteTarget===r.id&&<div style={{marginTop:10,padding:12,background:"#fff1f2",borderRadius:10}}><p>¿Eliminar este resultado del calendario y de Mi progreso? El test original se conservará.</p><button disabled={calendarBusy} onClick={()=>deleteActivity(r)} style={{padding:10,background:"#991b1b",color:"white",borderRadius:8}}>Sí, eliminar</button> <button disabled={calendarBusy} onClick={()=>{DeleteTarget(null);DeleteMessage("");}}>Cancelar</button></div>}</div>)}{deleteMessage&&<p role="status" style={{padding:12,background:"#f3efff",borderRadius:8}}>{deleteMessage}</p>}{!dayActivities.length&&<p className="muted">No hay nuevos exámenes registrados para este día.</p>}<p className="muted">Los nuevos exámenes y objetivos se guardan en la nube. {calendarReady?"Calendario sincronizado.":"Calendario pendiente de cargar."}</p></section>}
- <footer>MI ACADEMIA · Tu esfuerzo, tu progreso.</footer></main></div>
+
+ if(!session)return <main className="auth">
+  <div className="logo">MA</div>
+  <p className="eyebrow">TU ESPACIO DE ESTUDIO</p>
+  <h1>Mi Academia</h1>
+  <p className="muted">Tus temarios, tus exámenes, tu progreso.</p>
+  <form className="authbox" onSubmit={auth}>
+   <h2>{signup?"Crear cuenta":"Bienvenida de nuevo"}</h2>
+   <label>Correo<input type="email" required value={email} onChange={e=>E(e.target.value)}/></label>
+   <label>Contraseña<input type="password" minLength={8} required value={password} onChange={e=>P(e.target.value)}/></label>
+   <button className="primary full">{signup?"Registrarme":"Entrar"}</button>
+   <button type="button" className="link" onClick={()=>Signup(!signup)}>{signup?"Ya tengo cuenta":"Crear una cuenta"}</button>
+   {msg&&<p className="notice">{msg}</p>}
+  </form>
+ </main>;
+
+ return <div className="shell">
+  <aside>
+   <div className="brand"><span className="logo sm">MA</span> Mi Academia</div>
+   <button onClick={()=>V("library")} className={view==="library"?"nav active":"nav"}>▦ Mi biblioteca</button>
+   <button onClick={()=>newTest()} className={view==="create"?"nav active":"nav"}>＋ Crear examen</button>
+   <button onClick={()=>V("results")} className={view==="results"?"nav active":"nav"}>▤ Mi progreso</button>
+   <button className="nav" onClick={()=>V("errors")}>↻ Test de errores</button>
+   <button className="nav" onClick={()=>V("sim")}>⤨ Simulacro de examen</button>
+   <button className={view==="daily"?"nav active":"nav"} onClick={()=>V("daily")}>🎯 Reto diario</button>
+   <button className={view==="calendar"?"nav active":"nav"} onClick={()=>V("calendar")}>📅 Mi calendario</button>
+   <button className={view==="backup"?"nav active":"nav"} onClick={()=>V("backup")}>🛡 Copia de seguridad</button>
+   <button className={view==="achievements"?"nav active":"nav"} onClick={()=>V("achievements")}>🏆 Mis logros</button>
+   <button className={view==="audio"?"nav active":"nav"} onClick={()=>V("audio")}>🎧 Mi rincón de audio</button>
+   <div className="account"><small>{session.user.email}</small><button onClick={()=>supabase.auth.signOut()}>Cerrar sesión</button></div>
+  </aside>
+
+  <main className="main">
+   <header>
+    <div>
+     <p className="eyebrow">TU ESPACIO PERSONAL</p>
+     <h1>{view==="library"?"Mi biblioteca":view==="create"?"Crear un examen":view==="exam"?"Examen":view==="errors"?"Test de errores":view==="sim"?"Simulacro de examen":view==="daily"?"Reto diario":view==="calendar"?"Mi calendario":view==="backup"?"Copia de seguridad":view==="achievements"?"Mis logros":view==="audio"?"Mi rincón de audio":"Mi progreso"}</h1>
+    </div>
+    <span className="avatar">M</span>
+   </header>
+
+   {msg&&<p className="notice">{msg} <button onClick={()=>M("")}>×</button></p>}
+
+   {celebrate&&<div role="status" className="hero" style={{marginBottom:16}}>
+    <style>{`@keyframes luciaConfetti{from{transform:translateY(-15px);opacity:1}to{transform:translateY(25px) rotate(35deg);opacity:0}} @media(prefers-reduced-motion:reduce){.lucia-confetti{animation:none!important}}`}</style>
+    <div aria-hidden="true" className="lucia-confetti" style={{animation:"luciaConfetti 2s infinite"}}>🎉 ✨ 💜 🎊 ✨</div>
+    <h2>¡Nuevo logro desbloqueado!</h2>
+    <p>Estoy orgullosa de cada paso que das. — Carol Glez</p>
+    <button onClick={()=>{V("achievements");Celebrate(false);}}>Ver mis logros</button>
+   </div>}
+
+   {view==="audio"&&<AudioReader/>}
+
+   {view==="achievements"&&<>
+    <div className="hero">
+     <p className="eyebrow">CADA PASO CUENTA</p>
+     <h2>Nivel {level} · {names[level-1]}</h2>
+     <p>{xp} XP · 25 XP por examen completado</p>
+     <progress value={next?xp-levels[level-1]:1} max={next?next-levels[level-1]:1} style={{width:"100%",accentColor:"#c4b5fd"}}/>
+     <p>{next?`${next-xp} XP para el siguiente nivel`:"¡Nivel máximo alcanzado!"}</p>
+    </div>
+    <section className="panel" style={{marginTop:16}}>
+     <h2>🏆 {unlocked} de {medals.length} logros desbloqueados</h2>
+     <progress value={unlocked} max={medals.length} style={{width:"100%",accentColor:"#6940D9"}}/>
+     <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))",gap:12,marginTop:16}}>
+      {medals.map(m=><article key={m.name} style={{border:"1px solid #ddd6fe",borderRadius:16,padding:16,opacity:m.value>=m.target?1:.75}}>
+       <div style={{fontSize:32}}>{m.value>=m.target?m.icon:"🔒"}</div>
+       <h3>{m.name}</h3><p>{m.desc}</p>
+       <progress value={Math.min(m.value,m.target)} max={m.target} style={{width:"100%",accentColor:"#6940D9"}}/>
+       <small>{Math.min(m.value,m.target)} / {m.target}</small>
+       {m.value>=m.target&&<details><summary>💌 Tu recompensa</summary>
+        <p>{m.name==="Esfuerzo de oro"?"Ojalá pudieras verte con los mismos ojos con los que yo te veo. Estoy muy orgullosa de ti.":`Cada paso cuenta, Lucía. ${m.name}: un motivo más para celebrar tu esfuerzo. Estoy a tu lado.`}</p>
+        <i>Con todo mi cariño, Carol Glez.</i>
+       </details>}
+      </article>)}
+     </div>
+     <p className="muted">Tus logros se calculan con tu historial guardado. Si eliminas resultados o reinicias el progreso, se recalculan. Descansar no resta puntos.</p>
+    </section>
+   </>}
+
+   {view==="backup"&&<section className="panel">
+    <h2>🛡 Protege tu esfuerzo</h2>
+    <p>Guarda tus tests, resultados, errores, calendario, retos diarios de este navegador y examen pendiente en un archivo JSON.</p>
+    <div className="actions">
+     <button className="primary" disabled={backupBusy||saving||calendarBusy||!calendarReady||!loaded} onClick={downloadBackup}>{backupBusy?"Procesando…":"↓ Descargar copia de seguridad"}</button>
+    </div>
+    <hr/>
+    <h3>Restaurar copia de seguridad</h3>
+    <p>Recupera registros que faltan de esta misma cuenta, sin borrar ni sustituir los actuales. Descarga primero una copia actual.</p>
+    <label>Selecciona tu archivo JSON<input type="file" accept=".json,application/json" disabled={backupBusy||saving||calendarBusy||!calendarReady||!loaded} onChange={e=>{const file=e.target.files?.[0];e.target.value="";void restoreBackup(file);}}/></label>
+    <p className="muted">La copia contiene datos personales de estudio. Guárdala en un lugar privado. No incluye los PDF originales ni las contraseñas.</p>
+   </section>}
+
+   {view==="library"&&<>
+    {pending&&<section className="panel">
+     <h2>💾 Tu examen pendiente</h2>
+     <p>{pending.active.title}</p>
+     <p>{Object.keys(pending.answers).length} de {pending.qs.length} preguntas respondidas · {pending.timed?Math.ceil(pending.seconds/60)+" min restantes":"Sin límite"}</p>
+     <div className="actions">
+      <button className="primary" disabled={saving} onClick={resume}>Continuar examen</button>
+      <button disabled={saving} onClick={discard}>Descartar examen pendiente</button>
+     </div>
+    </section>}
+    <div className="hero">
+     <p className="eyebrow">TU PEQUEÑO RINCÓN, TU GRAN META</p>
+     <h2>¡A por tu plaza, Lucía! 💜</h2>
+     <p>{fraseDelDia()}</p>
+     <p style={{marginTop:12,fontStyle:"italic",fontSize:"0.85rem"}}>Con todo mi cariño, Carol Glez.</p>
+    </div>
+    <div className="stats">
+     <div><small>Tests guardados</small><b>{tests.length}</b></div>
+     <div><small>Exámenes realizados</small><b>{results.length}</b></div>
+     <div><small>Nota media</small><b>{results.length?(results.reduce((n,r)=>n+Number(r.score),0)/results.length).toFixed(1):"—"}</b></div>
+    </div>
+    <div className="actions" role="group" aria-label="Categorías de tests" style={{display:"flex",flexWrap:"wrap",gap:10,margin:"16px 0"}}>
+     <button type="button" className={libraryCategory==="normal"?"primary":""} aria-pressed={libraryCategory==="normal"} onClick={()=>LibraryCategory("normal")}>📘 Test normales ({normalCount})</button>
+     <button type="button" className={libraryCategory==="repaso"?"primary":""} aria-pressed={libraryCategory==="repaso"} onClick={()=>LibraryCategory("repaso")}>🔄 Test de repaso ({reviewCount})</button>
+    </div>
+    <div className="heading">
+     <div>
+      <h2>{libraryCategory==="normal"?"Test normales":"Test de repaso"}</h2>
+      <p className="muted">{libraryCategory==="normal"?"Practica los tests de tu temario.":"Refuerza lo estudiado con tus tests de repaso."}</p>
+      <label>Ordenar exámenes<select value={libraryOrder} onChange={e=>LibraryOrder(e.target.value)}>
+       <option value="desc">Número descendente</option><option value="asc">Número ascendente</option><option value="recent">Más recientes</option>
+      </select></label>
+     </div>
+     <button className="primary" onClick={()=>newTest()}>＋ Nuevo test</button>
+    </div>
+    {visibleTests.length===0?<div className="empty">
+     <h2>{libraryCategory==="normal"?"Todavía no hay test normales":"Todavía no hay test de repaso"}</h2>
+     <p>Importa un examen para añadirlo a esta categoría.</p>
+     <button className="primary" onClick={()=>newTest()}>{libraryCategory==="normal"?"Añadir test normal":"Añadir test de repaso"}</button>
+    </div>:<div className="cards">
+     {visibleTests.map(t=><article className="test" key={t.id}>
+      <span className="pdf">{categoryOf(t)==="repaso"?"REPASO":"NORMAL"}</span>
+      <h3>{t.title}</h3>
+      <p>{t.questions?.length||0} preguntas · {new Date(t.created_at).toLocaleDateString("es-ES")}</p>
+      <div className="actions">
+       <button className="primary" onClick={()=>open(t)}>Abrir test →</button>
+       <button disabled={changingCategory!==null} onClick={()=>changeCategory(t)}>{changingCategory===t.id?"Moviendo…":categoryOf(t)==="normal"?"Mover a repaso":"Mover a normales"}</button>
+       <button className="delete" disabled={changingCategory===t.id} onClick={()=>del(t.id)}>Borrar</button>
+      </div>
+     </article>)}
+    </div>}
+   </>}
+
+   {view==="daily"&&<>
+    <section className="panel">
+     <h2>🎯 El reto diario de Lucía</h2>
+     <p>Cada pregunta te acerca un poquito más a tu plaza.</p>
+     <p>{pool.length} preguntas distintas disponibles.</p>
+     <label>Número de preguntas<select value={dailyCount} onChange={e=>DailyCount(+e.target.value)}>
+      {[20,50,100].map(n=><option key={n} value={n}>{n} preguntas · {n} minutos{n===50?" (recomendado)":""}</option>)}
+     </select></label>
+     <label>Modo de corrección<select value={dailyMode} onChange={e=>DailyMode(e.target.value)}>
+      <option value="exam">Corregir al finalizar</option><option value="study">Corregir al responder</option>
+     </select></label>
+     <p className="muted">Preguntas y respuestas mezcladas. {dailyMode==="study"?"Corrección al responder":"Corrección al finalizar"}, sin penalización.</p>
+     <button className="primary" disabled={pool.length<dailyCount} onClick={startDaily}>Comenzar reto diario</button>
+     {pool.length<dailyCount&&<p>Elige una cantidad menor o importa más preguntas.</p>}
+    </section>
+    <section className="panel" style={{marginTop:16}}>
+     <h2>Historial de retos diarios</h2>
+     <p className="muted tiny">Guardado en este navegador.</p>
+     {dailyHistory.length===0?<p>Todavía no has completado ningún reto.</p>:dailyHistory.map(r=><div className="history" key={r.id}>
+      <b>{r.test_title} · {r.total} preguntas</b><span>{new Date(r.created_at).toLocaleDateString("es-ES")}</span><strong>{r.score.toFixed(1)}/10</strong>
+     </div>)}
+    </section>
+   </>}
+
+   {view==="errors"&&<section className="panel">
+    <h2>Repasar mis errores</h2>
+    <p>{errors.length} preguntas pendientes. Acertar dos veces en el repaso elimina la pregunta.</p>
+    <label>Modo de corrección<select value={mode} onChange={e=>Mode(e.target.value)}>
+     <option value="exam">Corregir al finalizar</option><option value="study">Corregir al responder</option>
+    </select></label>
+    <button className="primary" disabled={!errors.length} onClick={()=>startSpecial("errors")}>Iniciar test de errores</button>
+   </section>}
+
+   {view==="sim"&&<section className="panel">
+    <h2>Configurar simulacro</h2>
+    <p>{pool.length} preguntas distintas disponibles.</p>
+    <label>Número de preguntas<select value={simCount} onChange={e=>SimCount(+e.target.value)}>{[25,50,75,100].map(n=><option key={n}>{n}</option>)}</select></label>
+    <label>Tiempo<select value={simTime} onChange={e=>SimTime(+e.target.value)}>{[0,30,60,90,120].map(n=><option key={n} value={n}>{n?n+" minutos":"Sin límite"}</option>)}</select></label>
+    <label>Penalización por fallo<select value={penalty} onChange={e=>Penalty(+e.target.value)}>{[0,.25,1/3,.5].map(n=><option key={n} value={n}>{n===1/3?"1/3":n}</option>)}</select></label>
+    <label><input type="checkbox" checked={mix} onChange={e=>Mix(e.target.checked)}/> Mezclar respuestas</label>
+    <button className="primary" onClick={()=>startSpecial("sim")}>Comenzar simulacro</button>
+   </section>}
+
+   {view==="create"&&<>
+    <div className="creategrid">
+     <section className="panel">
+      <h2>01 · {importing?"Sube tu test":"Sube tu temario"}</h2>
+      <p className="muted">PDF, Word (.docx) o texto (.txt).</p>
+      <label>Tipo de test<select value={importCategory} disabled={busy} onChange={e=>ImportCategory(e.target.value==="repaso"?"repaso":"normal")}>
+       <option value="normal">📘 Test normal</option>
+       <option value="repaso">🔄 Test de repaso</option>
+      </select></label>
+      <label className="drop">
+       <input type="file" accept=".pdf,.docx,.txt" disabled={busy} onChange={e=>readFile(e.target.files?.[0])}/>
+       <b>↑ Selecciona un documento</b><small>o arrástralo aquí</small>
+      </label>
+      {source&&<p className="file">{source}</p>}
+      <label>Nombre del examen<input value={title} onChange={e=>Title(e.target.value)} placeholder="Ej. Tema 1"/></label>
+      <p className="muted tiny">{material.length.toLocaleString("es-ES")} caracteres extraídos</p>
+     </section>
+     <section className="panel">
+      <h2>02 · Configura tu examen</h2>
+      {!importing&&<>
+       <label>Número de preguntas<select value={count} onChange={e=>Count(+e.target.value)}>{[10,20,30,50,100].map(n=><option key={n}>{n}</option>)}</select></label>
+       <label>Dificultad<select value={difficulty} onChange={e=>Difficulty(e.target.value)}>
+        <option value="mixta">Variada</option><option value="facil">Fácil</option><option value="media">Media</option><option value="alta">Difícil</option>
+       </select></label>
+      </>}
+      {importing?<div className="tip">Se extraerán las preguntas y opciones originales. Se intentarán reconocer las respuestas subrayadas del PDF. Revisa las soluciones antes de guardar.</div>:<div className="tip">✦ La IA generará cuatro opciones, una respuesta correcta y una explicación por pregunta.</div>}
+      <button className="primary full" disabled={busy||material.length<(importing?20:100)} onClick={generate}>{busy?"Procesando…":importing?"Importar y revisar":"✦ Generar mi examen"}</button>
+     </section>
+    </div>
+    {importing&&<section className="panel">
+     <h2>Revisar test · {draft.length} preguntas</h2>
+     {draft.length>0&&<p style={{color:draft.every(q=>q.correctIndex>=0)?"#15803d":"#a16207",fontWeight:600}}>Respuestas identificadas: {draft.filter(q=>q.correctIndex>=0).length} de {draft.length}</p>}
+     <p>Comprueba el texto y selecciona la respuesta correcta de cada pregunta. No se guardará hasta completar la revisión.</p>
+     {draft.map((q,i)=><article className="question" key={i}>
+      <label>Pregunta {i+1}<textarea value={q.question} onChange={e=>Draft(d=>d.map((x,k)=>k===i?{...x,question:e.target.value}:x))}/></label>
+      {q.options.map((o,j)=><label key={j}>Opción {String.fromCharCode(65+j)}<input value={o} onChange={e=>Draft(d=>d.map((x,k)=>k===i?{...x,options:x.options.map((v,l)=>l===j?e.target.value:v)}:x))}/></label>)}
+      <label>Respuesta correcta<select value={q.correctIndex} onChange={e=>Draft(d=>d.map((x,k)=>k===i?{...x,correctIndex:Number(e.target.value)}:x))}>
+       <option value={-1}>Pendiente de confirmar</option>
+       {q.options.map((o,j)=><option key={j} value={j}>{String.fromCharCode(65+j)} · {o}</option>)}
+      </select></label>
+      <small>{q.explanation}</small>
+      <button onClick={()=>Draft(d=>d.filter((_,k)=>k!==i))}>Eliminar pregunta</button>
+     </article>)}
+     <button onClick={()=>Draft(d=>[...d,{question:"",options:["","","",""],correctIndex:-1,explanation:"Respuesta revisada manualmente."}])}>+ Añadir pregunta manualmente</button>
+     <button className="primary full" disabled={busy||!draft.length||draft.some(q=>q.correctIndex<0||q.correctIndex>=q.options.length||!q.question.trim()||q.options.some(o=>!o.trim()))} onClick={saveImport}>{importCategory==="repaso"?"Guardar test de repaso":"Guardar test normal"}</button>
+    </section>}
+   </>}
+
+   {view==="exam"&&active&&(!done?<>
+    <div className="examtop">
+     <div><span className="eyebrow">EXAMEN EN CURSO</span><h2>{active.title}</h2></div>
+     <div className="timer">{seconds?`${Math.floor(seconds/60).toString().padStart(2,"0")}:${(seconds%60).toString().padStart(2,"0")}`:"Sin límite"}</div>
+    </div>
+    <div className="actions" style={{margin:"12px 0"}}>
+     <button className="primary" disabled={saving||!loaded} onClick={saveExit}>{saving?"Guardando…":"💾 Guardar y salir"}</button>
+    </div>
+    {kind==="errors"&&<div className="examconfig">
+     <label>Modo<select value={mode} onChange={e=>Mode(e.target.value)}><option value="exam">Corregir al final</option><option value="study">Corregir al responder</option></select></label>
+    </div>}
+    {kind==="normal"&&<div className="examconfig">
+     <label>Modo<select value={mode} onChange={e=>Mode(e.target.value)}><option value="exam">Corregir al final</option><option value="study">Corregir al responder</option></select></label>
+     <label>Orden<select value={shuffle?"yes":"no"} onChange={e=>Shuffle(e.target.value==="yes")}><option value="yes">Aleatorio (siguiente intento)</option><option value="no">Orden actual</option></select></label>
+     <label>Tiempo<select value={limit} onChange={e=>Limit(+e.target.value)}><option value={0}>Sin límite (siguiente intento)</option><option value={15}>15 min (siguiente intento)</option><option value={30}>30 min (siguiente intento)</option><option value={45}>45 min (siguiente intento)</option></select></label>
+    </div>}
+    <div className="progress">
+     <span>{Object.keys(answers).length} / {qs.length} respondidas</span>
+     <div><i style={{width:`${Object.keys(answers).length/qs.length*100}%`}}/></div>
+    </div>
+    {qs.map((q,i)=><article className="question" key={i}>
+     <small>PREGUNTA {i+1}</small><h3>{q.question}</h3>
+     {q.options.map((o,j)=><button disabled={saving||(mode==="study"&&answers[i]!==undefined)} className={`option ${answers[i]===j?"chosen":""} ${mode==="study"&&answers[i]!==undefined&&q.correctIndex===j?"right":""}`} style={mode==="study"&&answers[i]!==undefined?correctionStyle(j===q.correctIndex,answers[i]===j):undefined} onClick={()=>A(a=>({...a,[i]:j}))} key={j}><b>{String.fromCharCode(65+j)}</b>{o}</button>)}
+     {mode==="study"&&answers[i]!==undefined&&<p className="tip">{answers[i]===q.correctIndex?"¡Correcto! ":"No es correcto. "}{q.explanation}</p>}
+    </article>)}
+    <div className="actions">
+     <button className="primary" disabled={saving||!loaded} onClick={saveExit}>{saving?"Guardando…":"💾 Guardar y salir"}</button>
+     <button className="primary finish" disabled={saving} onClick={finish}>Terminar y corregir</button>
+    </div>
+   </>:<section className="panel score">
+    <p className="eyebrow">EXAMEN FINALIZADO</p>
+    <h2>Tu resultado</h2>
+    <div className="grade">{score?.grade.toFixed(1)}/10</div>
+    <p>{score?.correct} aciertos de {score?.total} preguntas corregibles. {score?.wrong} fallos · {score?.blank} sin responder.</p>
+    {qs.map((q,i)=><div className="review" key={i}>
+     <b>{i+1}. {q.question}</b>
+     <p>{answers[i]===undefined?"Sin responder":answers[i]===q.correctIndex?"¡Correcto!":"Respuesta incorrecta"}</p>
+     {q.options.map((o,j)=><div key={j} className="option" style={{...correctionStyle(j===q.correctIndex,answers[i]===j),marginBottom:8,padding:12,borderRadius:8}}>
+      <b>{String.fromCharCode(65+j)}. </b>{o}{j===q.correctIndex?" ✓ Correcta":answers[i]===j?" ✗ Tu respuesta":""}
+     </div>)}
+     <small>{q.explanation}</small>
+    </div>)}
+    <button className="primary" onClick={()=>V("library")}>Volver a mi biblioteca</button>
+   </section>)}
+
+   {view==="results"&&<section className="panel">
+    <h2>Mi progreso</h2>
+    <DominioTemas tests={tests} results={results}/>
+    <button disabled={calendarBusy||!calendarReady||saving} onClick={resetProgress} style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:10}}>↻ Reiniciar progreso</button>
+    <p className="muted">Conserva todos tus tests guardados.</p>
+    {results.length===0?<p className="muted">Todavía no has realizado exámenes.</p>:results.map(r=><div className="history" key={r.id}>
+     <b>{r.test_title}</b><span>{new Date(r.created_at).toLocaleDateString("es-ES")}</span><strong>{Number(r.score).toFixed(1)}/10</strong>
+     <button disabled={calendarBusy||!calendarReady} onClick={()=>deleteResult(r)} style={{background:"#fee2e2",color:"#991b1b",padding:8,borderRadius:8}}>🗑 Eliminar resultado</button>
+    </div>)}
+   </section>}
+
+   {view==="calendar"&&<section className="panel">
+    <h2>📅 Mi calendario de estudio</h2>
+    <p>Días estudiados este mes: {[...studied].filter(d=>d.startsWith(localDay(month).slice(0,7))).length} · 🔥 Racha: {streak} días</p>
+    <div className="actions">
+     <button onClick={()=>Month(new Date(month.getFullYear(),month.getMonth()-1,1))}>←</button>
+     <b>{month.toLocaleDateString("es-ES",{month:"long",year:"numeric"})}</b>
+     <button onClick={()=>Month(new Date(month.getFullYear(),month.getMonth()+1,1))}>→</button>
+    </div>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))",gap:4,margin:"16px 0"}}>
+     {["L","M","X","J","V","S","D"].map(d=><b key={d} style={{textAlign:"center"}}>{d}</b>)}
+     {Array.from({length:(month.getDay()+6)%7},(_,i)=><span key={"empty"+i}/>)}
+     {Array.from({length:new Date(month.getFullYear(),month.getMonth()+1,0).getDate()},(_,i)=>{
+      const d=localDay(new Date(month.getFullYear(),month.getMonth(),i+1));
+      return <button key={d} onClick={()=>{Selected(d);PlanText(plans[d]||"");}} style={{padding:"10px 0",borderRadius:10,background:studied.has(d)?"#dcfce7":plans[d]?"#ffedd5":"#f3efff",color:"#30234d",border:selected===d?"2px solid #6942e8":"1px solid #ddd",fontWeight:d===today?800:400}}>{i+1}{studied.has(d)?" ✓":plans[d]?" •":""}</button>;
+     })}
+    </div>
+    <p>Verde: estudiado · Naranja: planificado · Borde morado: seleccionado</p>
+    <h3>{selected}</h3>
+    <label>Objetivo de estudio<input value={planText} onChange={e=>PlanText(e.target.value)} placeholder="Tema o tarea pendiente"/></label>
+    <div className="actions">
+     <button className="primary" disabled={!calendarReady||calendarBusy} onClick={()=>saveCalendarDay(planText.trim())}>Guardar objetivo</button>
+     <button disabled={!calendarReady||calendarBusy||!plans[selected]} onClick={()=>saveCalendarDay("")} style={{padding:10,borderRadius:10,background:"#fee2e2",color:"#991b1b"}}>Eliminar objetivo</button>
+     <button disabled={!calendarReady||calendarBusy} onClick={()=>saveCalendarDay(undefined,!studyDays.includes(selected))}>{studyDays.includes(selected)?"Desmarcar día":"Marcar como estudiado"}</button>
+    </div>
+    <h3>Actividad del día</h3>
+    <p>{dayActivities.length} test realizados · Nota media: {dayActivities.length?(dayActivities.reduce((n,r)=>n+Number(r.score),0)/dayActivities.length).toFixed(2):"—"}</p>
+    {dayActivities.map(r=><div key={r.id} style={{padding:12,borderBottom:"1px solid #ddd"}}>
+     <b>{r.test_title}</b>
+     <p>{r.test_type==="daily"?"Reto diario":r.test_type==="sim"?"Simulacro":r.test_type==="errors"?"Test de errores":"Test"} · Nota: {Number(r.score).toFixed(2)} / 10 · {r.correct} aciertos · {r.incorrect} errores · {r.unanswered} sin responder</p>
+     <button disabled={calendarBusy} onClick={()=>{DeleteTarget(r.id);DeleteMessage("");}} style={{padding:10,borderRadius:10,background:"#fee2e2",color:"#991b1b"}}>🗑 Eliminar registro</button>
+     {deleteTarget===r.id&&<div style={{marginTop:10,padding:12,background:"#fff1f2",borderRadius:10}}>
+      <p>¿Eliminar este resultado del calendario y de Mi progreso? El test original se conservará.</p>
+      <button disabled={calendarBusy} onClick={()=>deleteActivity(r)} style={{padding:10,background:"#991b1b",color:"white",borderRadius:8}}>Sí, eliminar</button>
+      <button disabled={calendarBusy} onClick={()=>{DeleteTarget(null);DeleteMessage("");}}>Cancelar</button>
+     </div>}
+    </div>)}
+    {deleteMessage&&<p role="status" style={{padding:12,background:"#f3efff",borderRadius:8}}>{deleteMessage}</p>}
+    {!dayActivities.length&&<p className="muted">No hay nuevos exámenes registrados para este día.</p>}
+    <p className="muted">Los nuevos exámenes y objetivos se guardan en la nube. {calendarReady?"Calendario sincronizado.":"Calendario pendiente de cargar."}</p>
+   </section>}
+
+   <footer>MI ACADEMIA · Tu esfuerzo, tu progreso.</footer>
+  </main>
+ </div>;
 }
-
-
-
-
-
 
 function DominioTemas({tests,results}:{tests:T[];results:R[]}){
  const normalizar=(s:string)=>s.replace(/_/g," ").replace(/\.pdf$/i,"").replace(/\[\d+\]/g,"").replace(/\bSOLUCIONES\b/gi,"").replace(/^\s*TEST\s*\d*\s*[-–.]?\s*/i,"").replace(/^\s*CE\s*[-–]?\s*/i,"").replace(/^[\s-]+|[\s-]+$/g,"").replace(/\s+/g," ").normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().toUpperCase();
  const grupos=new Map<string,{nombre:string;correctas:number;total:number;intentos:number}>();
- for(const t of tests){const nombre=normalizar(t.title)||t.title;if(!grupos.has(nombre))grupos.set(nombre,{nombre,correctas:0,total:0,intentos:0});}
- for(const r of results){const nombre=normalizar(r.test_title)||r.test_title;const g=grupos.get(nombre);const total=Number(r.total),correctas=Number(r.correct);if(!g||!Number.isFinite(total)||!Number.isFinite(correctas)||total<=0||correctas<0||correctas>total)continue;g.total+=total;g.correctas+=correctas;g.intentos++;}
+ for(const t of tests){
+  const nombre=normalizar(t.title)||t.title;
+  if(!grupos.has(nombre))grupos.set(nombre,{nombre,correctas:0,total:0,intentos:0});
+ }
+ for(const r of results){
+  const nombre=normalizar(r.test_title)||r.test_title;
+  const g=grupos.get(nombre);
+  const total=Number(r.total),correctas=Number(r.correct);
+  if(!g||!Number.isFinite(total)||!Number.isFinite(correctas)||total<=0||correctas<0||correctas>total)continue;
+  g.total+=total;g.correctas+=correctas;g.intentos++;
+ }
  const temas=Array.from(grupos.values()).map(t=>({...t,p:t.total?Math.round(100*t.correctas/t.total):0})).sort((a,b)=>Number(b.total>0)-Number(a.total>0)||b.p-a.p||a.nombre.localeCompare(b.nombre));
- const practicados=temas.filter(t=>t.total>0),total=practicados.reduce((n,t)=>n+t.total,0),aciertos=practicados.reduce((n,t)=>n+t.correctas,0),reforzar=practicados.filter(t=>t.p<80).sort((a,b)=>a.p-b.p).slice(0,3);
- return <div style={{background:"#f5f0ff",color:"#30234d",padding:20,borderRadius:20,margin:"20px 0"}}><h2>🧠 Mi dominio por temas</h2><p>Descubre tus fortalezas y qué temas necesitas reforzar.</p><div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:12,margin:"20px 0"}}><div style={{background:"white",padding:16,borderRadius:15,textAlign:"center"}}><small>Dominio general</small><h2 style={{color:"#7c3aed"}}>{total?Math.round(100*aciertos/total)+"%":"—"}</h2></div><div style={{background:"white",padding:16,borderRadius:15,textAlign:"center"}}><small>Temas practicados</small><h2 style={{color:"#7c3aed"}}>{practicados.length}/{temas.length}</h2></div></div><p style={{fontSize:12}}>🟢 80–100% · 🟡 60–79% · 🔴 0–59% · ⚪ Sin practicar</p>{temas.map(t=>{const color=!t.total?"#94a3b8":t.p>=80?"#16a34a":t.p>=60?"#a16207":"#dc2626";return <div key={t.nombre} style={{background:"white",borderRadius:14,padding:15,marginBottom:12}}><div style={{display:"flex",justifyContent:"space-between",gap:12}}><b>{t.nombre}</b><strong style={{color}}>{t.total?t.p+"%":"—"}</strong></div><div style={{height:12,background:"#e5e7eb",borderRadius:20,overflow:"hidden",margin:"12px 0"}}><div style={{height:"100%",width:t.p+"%",background:color}}/></div><small style={{color}}>{!t.total?"Sin practicar":t.p>=90?"Excelente dominio":t.p>=80?"Buen dominio":t.p>=60?"Necesita repasar":"Prioridad de estudio"}</small><p style={{fontSize:12,color:"#64748b"}}>{t.intentos} intentos · {t.correctas}/{t.total} aciertos</p></div>})}<div style={{background:"#fff7ed",color:"#92400e",padding:18,borderRadius:15}}><h3>💡 Tu recomendación de estudio</h3>{!practicados.length?<p>Realiza tus primeros test para descubrir tu nivel.</p>:reforzar.length?<>{reforzar.map(t=><p key={t.nombre}>📚 {t.nombre} — {t.p}%</p>)}</>:<p>¡Enhorabuena, Lucía! Sigue repasando para mantener tu nivel.</p>}{temas.length>practicados.length&&<p>Temas pendientes de practicar: {temas.length-practicados.length}</p>}<p>❤️ Cada pequeño esfuerzo te acerca a tu plaza.</p></div><p style={{fontSize:11,color:"#64748b"}}>Porcentaje de aciertos acumulados en los resultados disponibles, agrupados por título del test.</p></div>;
+ const practicados=temas.filter(t=>t.total>0);
+ const total=practicados.reduce((n,t)=>n+t.total,0);
+ const aciertos=practicados.reduce((n,t)=>n+t.correctas,0);
+ const reforzar=practicados.filter(t=>t.p<80).sort((a,b)=>a.p-b.p).slice(0,3);
+ return <div style={{background:"#f5f0ff",color:"#30234d",padding:20,borderRadius:20,margin:"20px 0"}}>
+  <h2>🧠 Mi dominio por temas</h2>
+  <p>Descubre tus fortalezas y qué temas necesitas reforzar.</p>
+  <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:12,margin:"20px 0"}}>
+   <div style={{background:"white",padding:16,borderRadius:15,textAlign:"center"}}>
+    <small>Dominio general</small><h2 style={{color:"#7c3aed"}}>{total?Math.round(100*aciertos/total)+"%":"—"}</h2>
+   </div>
+   <div style={{background:"white",padding:16,borderRadius:15,textAlign:"center"}}>
+    <small>Temas practicados</small><h2 style={{color:"#7c3aed"}}>{practicados.length}/{temas.length}</h2>
+   </div>
+  </div>
+  <p style={{fontSize:12}}>🟢 80–100% · 🟡 60–79% · 🔴 0–59% · ⚪ Sin practicar</p>
+  {temas.map(t=>{
+   const color=!t.total?"#94a3b8":t.p>=80?"#16a34a":t.p>=60?"#a16207":"#dc2626";
+   return <div key={t.nombre} style={{background:"white",borderRadius:14,padding:15,marginBottom:12}}>
+    <div style={{display:"flex",justifyContent:"space-between",gap:12}}><b>{t.nombre}</b><strong style={{color}}>{t.total?t.p+"%":"—"}</strong></div>
+    <div style={{height:12,background:"#e5e7eb",borderRadius:20,overflow:"hidden",margin:"12px 0"}}><div style={{height:"100%",width:t.p+"%",background:color}}/></div>
+    <small style={{color}}>{!t.total?"Sin practicar":t.p>=90?"Excelente dominio":t.p>=80?"Buen dominio":t.p>=60?"Necesita repasar":"Prioridad de estudio"}</small>
+    <p style={{fontSize:12,color:"#64748b"}}>{t.intentos} intentos · {t.correctas}/{t.total} aciertos</p>
+   </div>;
+  })}
+  <div style={{background:"#fff7ed",color:"#92400e",padding:18,borderRadius:15}}>
+   <h3>💡 Tu recomendación de estudio</h3>
+   {!practicados.length?<p>Realiza tus primeros test para descubrir tu nivel.</p>:reforzar.length?<>{reforzar.map(t=><p key={t.nombre}>📚 {t.nombre} — {t.p}%</p>)}</>:<p>¡Enhorabuena, Lucía! Sigue repasando para mantener tu nivel.</p>}
+   {temas.length>practicados.length&&<p>Temas pendientes de practicar: {temas.length-practicados.length}</p>}
+   <p>❤️ Cada pequeño esfuerzo te acerca a tu plaza.</p>
+  </div>
+  <p style={{fontSize:11,color:"#64748b"}}>Porcentaje de aciertos acumulados en los resultados disponibles, agrupados por título del test.</p>
+ </div>;
 }
