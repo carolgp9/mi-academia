@@ -1,4 +1,6 @@
 "use client";
+import {Camino,useDoubts} from "./Camino";
+
 import {useEffect,useState,useRef} from "react";
 import {supabase} from "@/lib/supabase";
 
@@ -412,6 +414,7 @@ export default function Academy(){
  const pdfQuestions=useRef<Q[]|null>(null);
  const timed=useRef(false);
  const uid=session?.user?.id;
+ const doubts=useDoubts<Q>(uid,keyOf);
  const token=session?.access_token;
 
  type Saved={active:T;qs:Q[];answers:Record<number,number>;mode:string;kind:string;seconds:number;timed:boolean;penalty:number};
@@ -1098,7 +1101,11 @@ export default function Academy(){
    </section>}
 
    {view==="library"&&<>
-    <section style={{background:"#e6f4f3",border:"1px solid #cce6e3",borderRadius:18,padding:18,margin:"14px 0",color:"#143d48"}}>
+    <Camino rows={results.map(r=>({...r,date:r.created_at,topic:tituloVisible(r.test_title)}))} count={doubts.list.length} disabled={!!pending||!loaded||saving} review={()=>{
+ const arr=doubts.list;Mode("study");
+ start({id:"",title:"Preguntas dudosas",source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",0);
+ }}/>
+ <section style={{background:"#e6f4f3",border:"1px solid #cce6e3",borderRadius:18,padding:18,margin:"14px 0",color:"#143d48"}}>
               <h2 style={{margin:0,fontSize:19,color:"#143d48"}}>¿Qué estudio hoy?</h2>
               <p style={{fontSize:14,lineHeight:1.5,color:"#325662",margin:"8px 0 14px"}}>Hasta 45 preguntas o 15 en la sesión corta. Primero seleccionamos errores frecuentes y temas con menos aciertos. {pending?"Continúa el examen pendiente antes de empezar.":""}</p>
               <div style={{display:"flex",gap:9,flexWrap:"wrap"}}>
@@ -1275,7 +1282,7 @@ export default function Academy(){
      <div><i style={{width:`${Object.keys(answers).length/qs.length*100}%`}}/></div>
     </div>
     {qs.map((q,i)=><article className="question" key={i}>
-     <small>PREGUNTA {i+1}</small><h3>{q.question}</h3>
+     <small>PREGUNTA {i+1}</small><h3>{q.question}</h3>{doubts.mark(q)}
      {q.options.map((o,j)=><button disabled={saving||(mode==="study"&&answers[i]!==undefined)} className={`option ${answers[i]===j?"chosen":""} ${mode==="study"&&answers[i]!==undefined&&q.correctIndex===j?"right":""}`} style={mode==="study"&&answers[i]!==undefined?correctionStyle(j===q.correctIndex,answers[i]===j):undefined} onClick={()=>A(a=>({...a,[i]:j}))} key={j}><b>{String.fromCharCode(65+j)}</b>{o}</button>)}
      {mode==="study"&&answers[i]!==undefined&&<p className="tip">{answers[i]===q.correctIndex?"¡Correcto! ":"No es correcto. "}{q.explanation}</p>}
     </article>)}
