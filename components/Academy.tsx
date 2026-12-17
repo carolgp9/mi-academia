@@ -2,6 +2,11 @@
 import {useEffect,useState,useRef} from "react";
 import {supabase} from "@/lib/supabase";
 
+function tituloVisible(value:string){
+  const title=(value||"").trim();
+  return title.replace(/(?:^|[\s_.:–—-]+)[([]?soluci[oó]n(?:es)?[)\]]?(?:[\s_-]*(?:\[\d+\]|\(\d+\)))*(?:\.(?:pdf|docx?|txt))?\s*$/i,"").trim()||title;
+}
+
 type Q={question:string;options:string[];correctIndex:number;explanation:string};
 type TestCategory="normal"|"repaso";
 type T={id:string;title:string;source_name:string;questions:Q[];created_at:string;category?:TestCategory};
@@ -745,7 +750,7 @@ export default function Academy(){
    allRows("results",uid),
    supabase.from("question_errors").select("*")
   ]);
-  Tests(t.data||[]);Results(r.data||[]);
+  Tests((t.data||[]).map((test:T)=>({...test,title:tituloVisible(test.title)})));Results(r.data||[]);
   if(e.error)M(e.error.message);else Errors(e.data||[]);
  }
 
@@ -759,7 +764,7 @@ export default function Academy(){
   if(!file||busy)return;
   pdfQuestions.current=null;
   Material("");Draft([]);Source(file.name);
-  Title(file.name.replace(/\.[^.]+$/,""));
+  Title(tituloVisible(file.name.replace(/\.[^.]+$/,"")));
   M("Leyendo documento…");Busy(true);
   try{
    let text="";
@@ -815,7 +820,7 @@ export default function Academy(){
   if(busy||!draft.length||draft.some(q=>q.correctIndex<0||q.correctIndex>=q.options.length||!q.question.trim()||q.options.some(o=>!o.trim())))return;
   Busy(true);
   try{
-   const saved=await supabase.from("tests").insert({title:title.trim()||"Test importado",source_name:source,questions:draft,category:importCategory});
+   const saved=await supabase.from("tests").insert({title:tituloVisible(title)||"Test importado",source_name:source,questions:draft,category:importCategory});
    if(saved.error)throw saved.error;
    Draft([]);await refresh();LibraryCategory(importCategory);V("library");
    M(importCategory==="repaso"?"Test de repaso importado correctamente.":"Test normal importado correctamente.");
@@ -1068,7 +1073,7 @@ export default function Academy(){
    {view==="library"&&<>
     {pending&&<section className="panel">
      <h2>💾 Tu examen pendiente</h2>
-     <p>{pending.active.title}</p>
+     <p>{tituloVisible(pending.active.title)}</p>
      <p>{Object.keys(pending.answers).length} de {pending.qs.length} preguntas respondidas · {pending.timed?Math.ceil(pending.seconds/60)+" min restantes":"Sin límite"}</p>
      <div className="actions">
       <button className="primary" disabled={saving} onClick={resume}>Continuar examen</button>
@@ -1137,7 +1142,7 @@ export default function Academy(){
      <h2>Historial de retos diarios</h2>
      <p className="muted tiny">Guardado en este navegador.</p>
      {dailyHistory.length===0?<p>Todavía no has completado ningún reto.</p>:dailyHistory.map(r=><div className="history" key={r.id}>
-      <b>{r.test_title} · {r.total} preguntas</b><span>{new Date(r.created_at).toLocaleDateString("es-ES")}</span><strong>{r.score.toFixed(1)}/10</strong>
+      <b>{tituloVisible(r.test_title)} · {r.total} preguntas</b><span>{new Date(r.created_at).toLocaleDateString("es-ES")}</span><strong>{r.score.toFixed(1)}/10</strong>
      </div>)}
     </section>
    </>}
@@ -1211,7 +1216,7 @@ export default function Academy(){
 
    {view==="exam"&&active&&(!done?<>
     <div className="examtop">
-     <div><span className="eyebrow">EXAMEN EN CURSO</span><h2>{active.title}</h2></div>
+     <div><span className="eyebrow">EXAMEN EN CURSO</span><h2>{tituloVisible(active.title)}</h2></div>
      <div className="timer">{seconds?`${Math.floor(seconds/60).toString().padStart(2,"0")}:${(seconds%60).toString().padStart(2,"0")}`:"Sin límite"}</div>
     </div>
     <div className="actions" style={{margin:"12px 0"}}>
@@ -1260,7 +1265,7 @@ export default function Academy(){
     <button disabled={calendarBusy||!calendarReady||saving} onClick={resetProgress} style={{background:"#fee2e2",color:"#991b1b",padding:10,borderRadius:10}}>↻ Reiniciar progreso</button>
     <p className="muted">Conserva todos tus tests guardados.</p>
     {results.length===0?<p className="muted">Todavía no has realizado exámenes.</p>:results.map(r=><div className="history" key={r.id}>
-     <b>{r.test_title}</b><span>{new Date(r.created_at).toLocaleDateString("es-ES")}</span><strong>{Number(r.score).toFixed(1)}/10</strong>
+     <b>{tituloVisible(r.test_title)}</b><span>{new Date(r.created_at).toLocaleDateString("es-ES")}</span><strong>{Number(r.score).toFixed(1)}/10</strong>
      <button disabled={calendarBusy||!calendarReady} onClick={()=>deleteResult(r)} style={{background:"#fee2e2",color:"#991b1b",padding:8,borderRadius:8}}>🗑 Eliminar resultado</button>
     </div>)}
    </section>}
@@ -1292,7 +1297,7 @@ export default function Academy(){
     <h3>Actividad del día</h3>
     <p>{dayActivities.length} test realizados · Nota media: {dayActivities.length?(dayActivities.reduce((n,r)=>n+Number(r.score),0)/dayActivities.length).toFixed(2):"—"}</p>
     {dayActivities.map(r=><div key={r.id} style={{padding:12,borderBottom:"1px solid #ddd"}}>
-     <b>{r.test_title}</b>
+     <b>{tituloVisible(r.test_title)}</b>
      <p>{r.test_type==="daily"?"Reto diario":r.test_type==="sim"?"Simulacro":r.test_type==="errors"?"Test de errores":"Test"} · Nota: {Number(r.score).toFixed(2)} / 10 · {r.correct} aciertos · {r.incorrect} errores · {r.unanswered} sin responder</p>
      <button disabled={calendarBusy} onClick={()=>{DeleteTarget(r.id);DeleteMessage("");}} style={{padding:10,borderRadius:10,background:"#fee2e2",color:"#991b1b"}}>🗑 Eliminar registro</button>
      {deleteTarget===r.id&&<div style={{marginTop:10,padding:12,background:"#fff1f2",borderRadius:10}}>
