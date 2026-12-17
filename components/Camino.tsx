@@ -9,10 +9,10 @@ export function useDoubts<T>(id:string|undefined,key:(item:T)=>string){
  const list=ready?saved.list:[];
  function mark(q:T){
   const on=list.some(x=>key(x)===key(q));
-  return <button type="button" disabled={!ready} aria-pressed={on} style={{padding:"9px 14px",borderRadius:12,border:"1px solid #977124",background:on?"#ffedbd":"white",color:"#684309",margin:"5px 0"}} onClick={()=>{
+  return <><button type="button" disabled={!ready} aria-pressed={on} style={{padding:"9px 14px",borderRadius:12,border:"1px solid #977124",background:on?"#ffedbd":"white",color:"#684309",margin:"5px 0"}} onClick={()=>{
    const next=on?list.filter(x=>key(x)!==key(q)):[...list,q];
    try{localStorage.setItem(name,JSON.stringify(next));set({name,list:next})}catch{alert("No se pudo guardar en este navegador.")}
-  }}>{on?"✓ Dudosa · quitar":"Marcar como dudosa"}</button>
+  }}>{on?"✓ Dudosa · quitar":"Marcar como dudosa"}</button>{ready&&<PersonalNote key={name+key(q)} storage={"apunte-"+name+key(q)}/>}</>
  }
  return {list,mark};
 }
@@ -48,4 +48,20 @@ export function Camino({rows,count,review,psych=false,streets,disabled=false}:{r
  {medals.map(([label,n,max])=><div key={label+max}>{n>=max?"🏅":"○"} {Math.min(n,max)}/{max} {label}</div>)}
  <p><a style={{color:"#135c77"}} href="https://mi-academia-app.vercel.app/#oposicion">Simulacro combinado en Mi Academia ↗</a></p>
  </details>
+}
+function PersonalNote({storage}:{storage:string}){
+ const [value,setValue]=useState(""),[status,setStatus]=useState("");
+ const [open,setOpen]=useState(false);
+ function save(text:string){
+  try{
+   if(text.trim())localStorage.setItem(storage,text);else localStorage.removeItem(storage);
+   setValue(text);setStatus(text.trim()?"Guardado en este navegador.":"Apunte eliminado.");
+  }catch{setStatus("No se pudo guardar el apunte.")}
+ }
+ return <details onToggle={e=>{if(e.currentTarget.open&&!open){setOpen(true);try{setValue(localStorage.getItem(storage)||"")}catch{setStatus("No se pudo abrir.")}}}} style={{padding:10,borderRadius:12,background:"#f2f7fc",color:"#19394c",margin:"8px 0"}}>
+ <summary style={{cursor:"pointer"}}>📝 Mi apunte</summary>
+ <textarea aria-label="Mi apunte" maxLength={3000} rows={4} value={value} onChange={e=>{setValue(e.target.value);setStatus("Cambios sin guardar")}} style={{width:"100%",color:"#19394c",background:"white",margin:"6px 0",padding:8}}/>
+ <button type="button" onClick={()=>save(value)}>Guardar apunte</button>{" "}
+ <button type="button" onClick={()=>{if(confirm("¿Borrar este apunte?"))save("")}}>Borrar</button>
+ <div role="status">{status}</div></details>
 }

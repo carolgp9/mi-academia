@@ -398,6 +398,44 @@ function AudioReader(){
  </section>;
 }
 
+const goals:Record<string,string>={q100:"100 preguntas",d7:"7 días seguidos",q1000:"1.000 preguntas",street100:"100 calles dominadas",psych50:"50 psicotécnicos",d30:"30 días seguidos",mock10:"10 simulacros aprobados seguidos"};
+function Surprises({id}:{id:string}){
+ const [admin,allow]=useState(false),[recipient,to]=useState(""),[message,write]=useState(""),[milestone,goal]=useState("q100"),[status,say]=useState(""),[busy,lock]=useState(false);
+ const [items,setItems]=useState<{id:string,recipient:string,milestone:string,message:string}[]>([]);
+ useEffect(()=>{let active=true;async function init(){
+  const {data}=await supabase.rpc("es_administrador");
+  if(!active||data!==true)return;
+  allow(true);
+  const r=await supabase.from("study_surprises").select("id,recipient,milestone,message").eq("sender",id).order("created_at",{ascending:false});
+  if(active){if(r.error)say("No se pudo cargar la lista.");else setItems(r.data||[])}
+ }init().catch(()=>{});return ()=>{active=false}},[id]);
+ if(!admin)return null;
+ return <details style={{background:"#fff1eb",color:"#623b35",padding:14,borderRadius:14,marginBottom:12}}>
+ <summary style={{cursor:"pointer",fontWeight:650}}>🧡 Mensajes sorpresa</summary>
+ <p>La app mostrará el mensaje cuando la cuenta indicada sincronice y haya alcanzado el logro. Si ya lo consiguió, aparecerá al sincronizar.</p>
+ <form onSubmit={async e=>{
+  e.preventDefault();const email=recipient.toLowerCase().trim();
+  if(busy||!message.trim()||!confirm("¿Preparar la sorpresa para "+email+" al conseguir "+goals[milestone]+"?"))return;
+  lock(true);
+  try{
+   const r=await supabase.from("study_surprises").insert({recipient:email,milestone,message:message.trim()}).select("id,recipient,milestone,message").single();
+   if(r.error||!r.data)throw Error();
+   setItems([r.data,...items]);write("");say("Sorpresa guardada. Comprueba el correo de destino.");
+  }catch{say("No se pudo guardar la sorpresa.")}finally{lock(false)}
+ }}>
+ <label>Correo de destino<input required type="email" autoComplete="off" maxLength={254} value={recipient} onChange={e=>to(e.target.value)}/></label>
+ <label>Logro<select value={milestone} onChange={e=>goal(e.target.value)}>{Object.entries(goals).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+ <textarea required maxLength={600} rows={4} placeholder="Escribe tu mensaje…" value={message} onChange={e=>write(e.target.value)}/>
+ <button disabled={busy||!message.trim()}>Guardar sorpresa</button></form>
+ <p role="status">{status}</p>
+ {items.map(x=><div key={x.id}><strong>{x.recipient} · {goals[x.milestone]}</strong><p>{x.message}</p>
+ <button type="button" disabled={busy} onClick={async()=>{
+  if(!confirm("¿Retirar este mensaje? Las copias descargadas se actualizarán al sincronizar."))return;
+  lock(true);try{const r=await supabase.from("study_surprises").delete().eq("id",x.id);if(r.error)throw Error();setItems(items.filter(y=>y.id!==x.id));say("Mensaje retirado.")}catch{say("No se pudo retirar.")}finally{lock(false)}
+ }}>Retirar</button></div>)}</details>
+}
+function foldSearch(s:string){return s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase()}
+
 export default function Academy(){
  const [session,S]=useState<any>(null),[ready,Ready]=useState(false),[email,E]=useState(""),[password,P]=useState(""),[signup,Signup]=useState(false);
  const [tests,Tests]=useState<T[]>([]),[results,Results]=useState<R[]>([]),[view,V]=useState("library"),[msg,M]=useState("");
@@ -414,6 +452,16 @@ export default function Academy(){
  const pdfQuestions=useRef<Q[]|null>(null);
  const timed=useRef(false);
  const uid=session?.user?.id;
+  const [questionQuery,setQuestionQuery]=useState("");
+ const words=foldSearch(questionQuery).trim().split(/\s+/);
+ const foundQuestions=questionQuery.trim()?Array.from(new Map(tests.flatMap(t=>t.questions.filter(q=>{
+  const hay=foldSearch([t.title,q.question,...q.options,q.explanation].join(" "));
+  return q.correctIndex>=0&&q.correctIndex<q.options.length&&words.every(w=>hay.includes(w));
+ }).map(q=>[keyOf(q),q] as const))).values()):[];
+ function practiceFound(arr:Q[]){
+  Mode("study");start({id:"",title:"Búsqueda · "+questionQuery.slice(0,60),source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",0);
+ }
+
  const doubts=useDoubts<Q>(uid,keyOf);
  const token=session?.access_token;
 
@@ -1101,7 +1149,17 @@ export default function Academy(){
    </section>}
 
    {view==="library"&&<>
-    <Camino rows={results.map(r=>({...r,date:r.created_at,topic:tituloVisible(r.test_title)}))} count={doubts.list.length} disabled={!!pending||!loaded||saving} review={()=>{
+    <details style={{padding:14,borderRadius:12,background:"#f0f7fa",color:"#19394c",marginBottom:12}}>
+ <summary style={{cursor:"pointer",fontWeight:650}}>🔍 Buscar preguntas en todos los test</summary>
+ <input type="search" value={questionQuery} onChange={e=>setQuestionQuery(e.target.value)} placeholder="Ej. Constitución o artículo 14"/>
+ {questionQuery.trim()&&<><p>{foundQuestions.length} preguntas distintas · Busca en títulos, enunciados, opciones y explicaciones.</p>
+ <button type="button" disabled={!foundQuestions.length||saving||!!pending} onClick={()=>practiceFound(foundQuestions)}>Practicar coincidencias</button>
+ {foundQuestions.slice(0,50).map(q=><div key={keyOf(q)} style={{margin:"12px 0"}}>{q.question} <button type="button" disabled={saving||!!pending} onClick={()=>practiceFound([q])}>Practicar</button></div>)}
+ {foundQuestions.length>50&&<p>Se muestran las 50 primeras. Afina la búsqueda para ver otras.</p>}</>}
+ </details>
+ {uid&&<Surprises id={uid} key={uid}/>}
+
+<Camino rows={results.map(r=>({...r,date:r.created_at,topic:tituloVisible(r.test_title)}))} count={doubts.list.length} disabled={!!pending||!loaded||saving} review={()=>{
  const arr=doubts.list;Mode("study");
  start({id:"",title:"Preguntas dudosas",source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",0);
  }}/>
