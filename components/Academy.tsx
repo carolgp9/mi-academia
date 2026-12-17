@@ -839,6 +839,33 @@ export default function Academy(){
   start(t,shuffle?randomize(t.questions):[...t.questions],"normal",limit);
  }
 
+ function personalizedTest(minutes:number){
+  if(pending||!loaded||saving)return;
+  const amount=minutes===10?15:45;
+  const seed=dailyDate()+session.user.id+"plan";
+  const failed=new Map(errors.map(e=>[e.question_key,e.times_failed]));
+  const totals=new Map<string,{correct:number;total:number}>();
+  for(const r of results){
+   const key=tituloVisible(r.test_title);
+   const v=totals.get(key)||{correct:0,total:0};
+   v.correct+=r.correct;v.total+=r.total;totals.set(key,v);
+  }
+  const weights=new Map<string,number>();
+  for(const t of tests){
+   const v=totals.get(t.title);
+   const score=v?.total?1-v.correct/v.total:0.35;
+   for(const q of t.questions)if(q.correctIndex>=0)weights.set(keyOf(q),score);
+  }
+  const ordered=seeded(pool,seed);
+  const review=ordered.filter(q=>failed.has(keyOf(q))).sort((a,b)=>(failed.get(keyOf(b))||0)-(failed.get(keyOf(a))||0));
+  const other=ordered.filter(q=>!failed.has(keyOf(q))).sort((a,b)=>(weights.get(keyOf(b))||0)-(weights.get(keyOf(a))||0));
+  const n=Math.ceil(amount/3);
+  const arr=seeded([...review.slice(0,n),...other,...review.slice(n)].slice(0,amount),seed+"mix");
+  if(!arr.length){M("Todavía no hay preguntas disponibles.");return;}
+  Mode("study");M("");
+  start({id:"",title:"Sesión personalizada · "+dailyDate(),source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",0);
+ }
+
  function startDaily(){
   if(pool.length<dailyCount){M(`Solo hay ${pool.length} preguntas distintas. Elige una cantidad menor.`);return;}
   const date=dailyDate(),seed=date+session.user.id;
@@ -889,7 +916,7 @@ export default function Academy(){
     if(answers[i]!==q.correctIndex){
      const r=await supabase.from("question_errors").upsert({user_id:session.user.id,question_key:key,question:q.question,options:q.options,correct_index:q.correctIndex,explanation:q.explanation,source_title:active.title,times_failed:(old?.times_failed||0)+1,consecutive_correct:0,updated_at:new Date().toISOString()},{onConflict:"user_id,question_key"});
      if(r.error)throw r.error;
-    }else if(old&&kind==="errors"){
+    }else if(old&&(kind==="errors"||(kind==="daily"&&active.title.startsWith("Sesión personalizada")))){
      const streak=old.consecutive_correct+1;
      const r=streak>=2?await supabase.from("question_errors").delete().eq("question_key",key):await supabase.from("question_errors").update({consecutive_correct:streak}).eq("question_key",key);
      if(r.error)throw r.error;
@@ -1071,6 +1098,19 @@ export default function Academy(){
    </section>}
 
    {view==="library"&&<>
+    <section style={{background:"#e6f4f3",border:"1px solid #cce6e3",borderRadius:18,padding:18,margin:"14px 0",color:"#143d48"}}>
+              <h2 style={{margin:0,fontSize:19,color:"#143d48"}}>¿Qué estudio hoy?</h2>
+              <p style={{fontSize:14,lineHeight:1.5,color:"#325662",margin:"8px 0 14px"}}>Hasta 45 preguntas o 15 en la sesión corta. Primero seleccionamos errores frecuentes y temas con menos aciertos. {pending?"Continúa el examen pendiente antes de empezar.":""}</p>
+              <div style={{display:"flex",gap:9,flexWrap:"wrap"}}>
+                {([30,10] as const).map(minutes=>(
+                  <button type="button" key={minutes} disabled={!!pending||!loaded||saving||!pool.length} onClick={()=>personalizedTest(minutes)}
+                    style={{flex:"1 1 145px",borderRadius:12,padding:"13px 9px",fontSize:14,fontWeight:650,border:"1px solid #16716e",background:minutes===30?"#166863":"white",color:minutes===30?"white":"#155653",opacity:(!!pending||!loaded||saving||!pool.length)?0.55:1}}>
+                    {minutes===30?"Sesión de hoy · 30 min":"Solo tengo 10 minutos"}
+                  </button>
+                ))}
+              </div>
+              <p style={{fontSize:12,color:"#446574",margin:"10px 0 0"}}>Duración orientativa, sin cuenta atrás. <a style={{color:"#14585c",textDecoration:"underline"}} href="https://mi-academia-app.vercel.app/">Combinar las tres materias en Mi Academia</a></p>
+            </section>
     {pending&&<section className="panel">
      <h2>💾 Tu examen pendiente</h2>
      <p>{tituloVisible(pending.active.title)}</p>
