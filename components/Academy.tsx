@@ -1,4 +1,5 @@
 "use client";
+import {Desk,studyDue,gradeDue} from "./StudyDesk";
 import {Camino,useDoubts} from "./Camino";
 
 import {useEffect,useState,useRef,useMemo} from "react";
@@ -498,6 +499,12 @@ export default function Academy(){
   Mode("study");start({id:"",title:"Búsqueda · "+questionQuery.slice(0,60),source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",0);
  }
 
+ const [outcome,setOutcome]=useState("all");
+ const due=studyDue<Q>(uid||"");
+ const repeated=useMemo(()=>{
+ const seen=new Map<string,string[]>();for(const t of tests)for(const [i,q] of t.questions.entries()){const k=q.question.trim().toLowerCase().replace(/\s+/g," ");const names=seen.get(k)||[];names.push(t.title+" · "+(i+1));seen.set(k,names)}
+ return [...seen].filter(([,v])=>v.length>1)
+ },[tests]);
  const doubts=useDoubts<Q>(uid,keyOf);
  const token=session?.access_token;
 
@@ -527,7 +534,9 @@ export default function Academy(){
 
  const normalCount=tests.filter(t=>categoryOf(t)==="normal").length;
  const reviewCount=tests.length-normalCount;
- const visibleTests=sortedTests.filter(t=>categoryOf(t)===libraryCategory);
+ const forTest=(t:T)=>results.filter(r=>r.test_id?r.test_id===t.id:tituloVisible(r.test_title)===t.title&&tests.filter(v=>v.title===t.title).length===1).sort((a,b)=>b.created_at.localeCompare(a.created_at));
+ const errorKeys=new Set(errors.map(e=>e.question_key));const visibleTests=sortedTests.filter(t=>{if(categoryOf(t)!==libraryCategory)return false;
+ const latest=forTest(t)[0];return outcome==="all"||(!latest?outcome==="pending":outcome===(Number(latest.score)>=5?"pass":"fail"))});
 
  function newTest(category:TestCategory=libraryCategory){
   ImportCategory(category);V("create");
@@ -951,6 +960,12 @@ export default function Academy(){
   start({id:"",title:`Reto diario · ${date}`,source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",dailyCount);
  }
 
+ function official(){
+ const stems=new Set<string>();
+ const arr=randomize(pool).filter(q=>{const k=q.question.trim().toLowerCase();if(q.options.length!==3||stems.has(k))return false;stems.add(k);return true}).slice(0,85);
+ if(arr.length<85){M("Solo hay "+arr.length+" enunciados diferentes de tres opciones. El simulacro de bases necesita 85. Utiliza el personalizado.");return}
+ Mode("exam");Penalty(.5);start({id:"",title:"PL Melilla · 80 + 5 reservas",source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"sim",90)
+ }
  function startSpecial(type:string){
   let arr=type==="errors"?errors.map(e=>({question:e.question,options:e.options,correctIndex:e.correct_index,explanation:e.explanation||""})):pool;
   if(!arr.length){M("No hay preguntas disponibles.");return;}
@@ -970,9 +985,12 @@ export default function Academy(){
  async function finish(){
   if(done||!active||finishing.current||saving)return;
   finishing.current=true;Done(true);
-  const valid=qs.filter(q=>q.correctIndex>=0);
-  const correct=qs.reduce((n,q,i)=>n+(q.correctIndex>=0&&answers[i]===q.correctIndex?1:0),0);
-  const wrong=qs.filter((q,i)=>q.correctIndex>=0&&answers[i]!==undefined&&answers[i]!==q.correctIndex).length;
+  const bases=kind==="sim"&&active.title==="PL Melilla · 80 + 5 reservas";
+ const scored=bases?qs.slice(0,80):qs;
+ const valid=scored.filter(q=>q.correctIndex>=0);
+ gradeDue<Q>(uid||"",scored,keyOf,(q,i)=>answers[i]===q.correctIndex||q.correctIndex<0);
+  const correct=scored.reduce((n,q,i)=>n+(q.correctIndex>=0&&answers[i]===q.correctIndex?1:0),0);
+  const wrong=scored.filter((q,i)=>q.correctIndex>=0&&answers[i]!==undefined&&answers[i]!==q.correctIndex).length;
   const blank=valid.length-correct-wrong;
   const grade=valid.length?Math.round(Math.max(0,correct-wrong*(kind==="sim"?penalty:0))/valid.length*1000)/100:0;
   Score({correct,total:valid.length||qs.length,grade,wrong,blank});
@@ -981,7 +999,7 @@ export default function Academy(){
    if(current.error)throw current.error;
    const known=new Map<string,ErrorRow>((current.data||[]).map((e:ErrorRow)=>[e.question_key,e]));
    const seen=new Set<string>();
-   for(let i=0;i<qs.length;i++){
+   for(let i=0;i<scored.length;i++){
     const q=qs[i],key=keyOf(q);
     if(seen.has(key)||q.correctIndex<0||answers[i]===undefined)continue;
     seen.add(key);
@@ -1169,6 +1187,8 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
   </aside>
 
   <main className="main">
+ <Desk id={uid||""} active={view==="exam"&&!done} show={view==="library"||view==="results"} rows={attempts.map(r=>({date:r.study_date,total:r.total,correct:r.correct,grade:Number(r.score),topic:r.test_title,mock:r.test_type==="sim"}))}/>
+ {view==="library"&&due.length>0&&<button disabled={!!pending||saving} className="primary" onClick={()=>start({id:"",title:"Repaso programado",questions:due,source_name:"",created_at:new Date().toISOString()},due,"errors",0)}>Repaso de hoy · {due.length}</button>}
    <header>
     <div>
      <p className="eyebrow">TU ESPACIO PERSONAL</p>
@@ -1241,7 +1261,7 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
      <div><small>Exámenes realizados</small><b>{results.length}</b></div>
      <div><small>Nota media</small><b>{results.length?(results.reduce((n,r)=>n+Number(r.score),0)/results.length).toFixed(1):"—"}</b></div>
     </div>
-    </div><details className="toolGroup"><summary>Buscar, mensajes y preguntas dudosas</summary><div className="libraryTools">
+    </div><details className="toolGroup"><summary>Buscar, mensajes y preguntas dudosas</summary><div className="libraryTools"><details><summary>Enunciados repetidos · {repeated.length}</summary>{repeated.map(([k,v])=><p key={k}>{k} — {v.join(" / ")}</p>)}</details>
     <details style={{padding:14,borderRadius:12,background:"#f0f7fa",color:"#19394c",marginBottom:12}}>
  <summary style={{cursor:"pointer",fontWeight:650}}>🔍 Buscar preguntas en todos los test</summary>
  <input type="search" value={questionQuery} onChange={e=>setQuestionQuery(e.target.value)} placeholder="Ej. Constitución o artículo 14"/>
@@ -1289,13 +1309,13 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
      <div>
       <h2>{libraryCategory==="normal"?"Test normales":"Test de repaso"}</h2>
       <p className="muted">{libraryCategory==="normal"?"Practica los tests de tu temario.":"Refuerza lo estudiado con tus tests de repaso."}</p>
-      <label>Ordenar exámenes<select value={libraryOrder} onChange={e=>LibraryOrder(e.target.value)}>
+      <label>Resultado<select aria-label="Última nota" value={outcome} onChange={e=>setOutcome(e.target.value)}><option value="all">Todos</option><option value="pass">Aprobados</option><option value="fail">Suspensos</option><option value="pending">Pendientes</option></select></label><label>Ordenar exámenes<select value={libraryOrder} onChange={e=>LibraryOrder(e.target.value)}>
        <option value="desc">Número descendente</option><option value="asc">Número ascendente</option><option value="recent">Más recientes</option>
       </select></label>
      </div>
      <button className="primary" onClick={()=>newTest()}>＋ Nuevo test</button>
     </div>
-    {visibleTests.length===0?<div className="empty">
+    {!visibleTests.length&&outcome!=="all"?<p>Sin coincidencias. <button onClick={()=>setOutcome("all")}>Quitar filtro</button></p>:visibleTests.length===0?<div className="empty">
      <h2>{libraryCategory==="normal"?"Todavía no hay test normales":"Todavía no hay test de repaso"}</h2>
      <p>Importa un examen para añadirlo a esta categoría.</p>
      <button className="primary" onClick={()=>newTest()}>{libraryCategory==="normal"?"Añadir test normal":"Añadir test de repaso"}</button>
@@ -1304,10 +1324,11 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
       <span className="pdf">{categoryOf(t)==="repaso"?"REPASO":"NORMAL"}</span>
       <h3>{t.title.replace(/_+/g," ").replace(/\s*-\s*/g," · ").replace(/\s+/g," ").trim()}</h3>
 {(()=>{
- const rows=results.filter(r=>r.test_id?r.test_id===t.id:tituloVisible(r.test_title)===t.title&&tests.filter(v=>v.title===t.title).length===1);
- return <div className="stamp">
+ const rows=forTest(t);
+ const failed=t.questions.filter(q=>errorKeys.has(keyOf(q)));
+  return <div className="stamp">{failed.length>0&&<button type="button" disabled={saving||!!pending} onClick={()=>start({...t,title:"Fallos · "+t.title},failed,"errors",0)}>Solo fallos · {failed.length}</button>} 
  <strong style={{color:rows.length?"#08735b":"#536681"}}>{rows.length?"✓ Realizado · "+rows.length+(rows.length===1?" vez":" veces"):"Pendiente"}{pending?.active?.id===t.id?" · En curso":""}</strong>
- {!!rows.length&&<details><summary style={{cursor:"pointer"}}>Mis intentos</summary>{rows.map(r=><p key={r.id}>{new Date(r.created_at).toLocaleString("es-ES")} · {Number(r.score).toFixed(2)}/10 <button disabled={calendarBusy||!calendarReady} onClick={()=>deleteResult(r)}>Borrar intento</button></p>)}</details>}
+ {!!rows.length&&<details><summary style={{cursor:"pointer"}}>Mis intentos</summary><p>Primera · {rows[rows.length-1].score} · Última · {rows[0].score} · Mejor · {Math.max(...rows.map(r=>Number(r.score)))}</p>{rows.map(r=><p key={r.id}>{new Date(r.created_at).toLocaleString("es-ES")} · {Number(r.score).toFixed(2)}/10 <button disabled={calendarBusy||!calendarReady} onClick={()=>deleteResult(r)}>Borrar intento</button></p>)}</details>}
  </div>
 })()}
       <p>{t.questions?.length||0} preguntas · {new Date(t.created_at).toLocaleDateString("es-ES")}</p>
@@ -1355,9 +1376,9 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
    </section>}
 
    {view==="sim"&&<section className="panel">
-    <h2>Configurar simulacro</h2>
+    <h2>Configurar simulacro</h2><p>Policía Local de Melilla · Bases 2026 · máximos de 80 preguntas y 90 min, 5 reservas aparte, 3 alternativas y −0,5 aciertos por fallo.</p><button className="primary" disabled={!!pending||saving} onClick={official}>Practicar formato de bases</button>
     <p>{pool.length} preguntas distintas disponibles.</p>
-    <label>Número de preguntas<select value={simCount} onChange={e=>SimCount(+e.target.value)}>{[25,50,75,100].map(n=><option key={n}>{n}</option>)}</select></label>
+    <label>Número de preguntas<select value={simCount} onChange={e=>SimCount(+e.target.value)}>{[25,50,75,80,100].map(n=><option key={n}>{n}</option>)}</select></label>
     <label>Tiempo<select value={simTime} onChange={e=>SimTime(+e.target.value)}>{[0,30,60,90,120].map(n=><option key={n} value={n}>{n?n+" minutos":"Sin límite"}</option>)}</select></label>
     <label>Penalización por fallo<select value={penalty} onChange={e=>Penalty(+e.target.value)}>{[0,.25,1/3,.5].map(n=><option key={n} value={n}>{n===1/3?"1/3":n}</option>)}</select></label>
     <label><input type="checkbox" checked={mix} onChange={e=>Mix(e.target.checked)}/> Mezclar respuestas</label>
@@ -1397,7 +1418,7 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
      <h2>Revisar test · {draft.length} preguntas</h2>
      {draft.length>0&&<p style={{color:draft.every(q=>q.correctIndex>=0)?"#15803d":"#a16207",fontWeight:600}}>Respuestas identificadas: {draft.filter(q=>q.correctIndex>=0).length} de {draft.length}</p>}
      <p>Comprueba el texto y selecciona la respuesta correcta de cada pregunta. No se guardará hasta completar la revisión.</p>
-     {draft.map((q,i)=><article className="question" key={i}>
+     {draft.map((q,i)=><article className="question" key={i}>{active?.title==="PL Melilla · 80 + 5 reservas"&&i>=80&&<strong>Reserva {i-79} · fuera de nota</strong>}
       <label>Pregunta {i+1}<textarea value={q.question} onChange={e=>Draft(d=>d.map((x,k)=>k===i?{...x,question:e.target.value}:x))}/></label>
       {q.options.map((o,j)=><label key={j}>Opción {String.fromCharCode(65+j)}<input value={o} onChange={e=>Draft(d=>d.map((x,k)=>k===i?{...x,options:x.options.map((v,l)=>l===j?e.target.value:v)}:x))}/></label>)}
       <label>Respuesta correcta<select value={q.correctIndex} onChange={e=>Draft(d=>d.map((x,k)=>k===i?{...x,correctIndex:Number(e.target.value)}:x))}>
@@ -1443,11 +1464,11 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
     </div>
    </>:<section className="panel score">
     <p className="eyebrow">EXAMEN FINALIZADO</p>
-    <h2>Tu resultado</h2>
+    <h2>Tu resultado</h2>{active?.title==="PL Melilla · 80 + 5 reservas"&&<p>{score?.grade>=5?"Apto":"No apto"} · {qs.slice(80).filter((q,i)=>answers[i+80]===q.correctIndex).length}/5 reservas fuera de nota</p>}
     <div className="grade">{score?.grade.toFixed(1)}/10</div>
     <p>{score?.correct} aciertos de {score?.total} preguntas corregibles. {score?.wrong} fallos · {score?.blank} sin responder.</p>
     {qs.map((q,i)=><div className="review" key={i}>
-     <b>{i+1}. {q.question}</b>
+     <b>{active?.title==="PL Melilla · 80 + 5 reservas"&&i>=80?"Reserva · ":""}{i+1}. {q.question}</b>
      <p>{answers[i]===undefined?"Sin responder":answers[i]===q.correctIndex?"¡Correcto!":"Respuesta incorrecta"}</p>
      {q.options.map((o,j)=><div key={j} className="option" style={{...correctionStyle(j===q.correctIndex,answers[i]===j),marginBottom:8,padding:12,borderRadius:8}}>
       <b>{String.fromCharCode(65+j)}. </b>{o}{j===q.correctIndex?" ✓ Correcta":answers[i]===j?" ✗ Tu respuesta":""}
