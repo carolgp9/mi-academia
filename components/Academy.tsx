@@ -1093,7 +1093,48 @@ export default function Academy(){
   </form>
  </main>;
 
- return <div className="shell"><style>{`.shell .cards{gap:5px}
+ return <div className="shell"><style>{`
+section.studyPlan{padding:10px 13px!important;margin:6px 0!important;border-radius:12px!important;min-width:0}
+section.studyPlan h2{font-size:15px!important;margin:0}
+section.studyPlan p{margin:3px 0!important;font-size:13px!important;line-height:1.35!important}
+section.studyPlan p:last-child{font-size:12px!important}
+section.studyPlan button{padding:8px 6px!important;min-height:37px!important;font-size:13px!important;flex:1 1 112px!important}
+@media(min-width:840px){section.studyPlan{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,37%);align-items:center;column-gap:15px}section.studyPlan>div:last-of-type{grid-column:2;grid-row:1/5}section.studyPlan>p,section.studyPlan>div:first-child{grid-column:1}}
+@media(pointer:coarse){section.studyPlan button{min-height:42px!important}}
+
+.compactNav{display:none}
+.shell .main:has(.luciaIntro)>header{display:none}
+.shell .main:has(.luciaIntro){padding-top:10px}
+.shell .luciaIntro{display:grid;grid-template-columns:1.3fr 1fr;gap:8px;align-items:stretch}
+.shell .luciaIntro .hero{margin:0;padding:9px 14px;box-shadow:none;border-radius:12px}
+.shell .luciaIntro .hero h2{font-size:16px;margin:0;max-width:100%}
+.shell .luciaIntro .hero p{font-size:13px!important;display:inline;margin:0!important;line-height:1.4}
+.shell .luciaIntro .hero p:last-child{font-size:12px!important;margin-left:5px!important}
+.shell .luciaIntro .hero .eyebrow{display:none}
+.shell .luciaIntro .stats{margin:0;gap:5px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.shell .luciaIntro .stats div{padding:6px;display:flex;flex-direction:column-reverse;justify-content:center;text-align:center;border-radius:11px;box-shadow:none;gap:3px}
+.shell .luciaIntro .stats div:before{display:none}
+.shell .luciaIntro .stats small{font-size:11px;line-height:1.25}
+.shell .luciaIntro .stats b{font-size:18px;margin:0}
+.toolGroup{margin:6px 0}
+.toolGroup>summary{cursor:pointer;color:#4e398d;background:#f1edfc;font-weight:600;font-size:13px;border-radius:8px;padding:8px 10px}
+.libraryTools{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.libraryTools>details{padding:7px 10px!important;margin:0!important;font-size:13px!important;flex:1 1 auto;min-width:0}
+.libraryTools>details[open]{flex-basis:100%}
+.libraryTools summary{cursor:pointer}
+.shell .main>.actions[aria-label]{margin:7px 0!important;gap:6px!important}
+.shell .main>.actions[aria-label] button{font-size:13px;padding:8px;border-radius:9px}
+.shell .heading{margin:5px 0 8px;gap:6px}
+.shell .heading>div{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.shell .heading h2,.shell .heading p{display:none}
+.shell .heading label{display:flex;align-items:center;gap:7px;font-size:12px;margin:0}
+.shell .heading select{margin:0;padding:6px;width:auto;font-size:12px}
+.shell .heading .primary{padding:7px 11px;font-size:12px}
+@media(min-width:801px){.shell aside{top:48px!important;height:calc(100dvh - 48px)!important;overflow-y:auto}.campusBar{position:sticky;top:0;z-index:1400}}
+@media(max-width:980px){.shell .luciaIntro{grid-template-columns:1fr}.shell .luciaIntro .stats div{flex-direction:row;align-items:center;flex-wrap:wrap;gap:5px}}
+@media(max-width:800px){.shell aside{width:100%;display:flex;flex-direction:row;flex-wrap:wrap;gap:4px;padding:5px 12px}.shell aside .brand,.shell aside:not(.showNav) .nav{display:none}.shell aside .compactNav{display:block;color:#442693;background:#f1eeff;font:600 13px system-ui;padding:9px 12px;border-radius:8px}.shell aside .nav{width:auto;padding:8px;font-size:13px}.shell .main:has(.luciaIntro){padding-top:4px}}
+@media(max-width:550px){.shell .heading label{font-size:0;gap:0}.shell .heading select{font-size:12px;max-width:165px}.libraryTools>details{flex-basis:100%}}
+.shell .cards{gap:5px}
 .shell .cards .test{grid-template-columns:auto minmax(0,1fr) auto auto;gap:2px 10px;padding:6px 10px;overflow:visible;min-height:0}
 .shell .cards .test>.stamp{grid-area:1/3/3/4;font-size:12px;line-height:1.35}
 .shell .cards .test>.actions{grid-area:1/4/3/5;gap:4px}
@@ -1112,8 +1153,8 @@ export default function Academy(){
 @media(min-width:801px){.shell aside{width:174px;padding:12px 9px;gap:5px}.shell .main{margin-left:174px;padding:15px 18px}.shell aside .nav{font-size:12px;padding:8px}.shell aside .brand{margin-bottom:10px}}
 @media(max-width:720px){.shell .cards .test{grid-template-columns:minmax(0,1fr) auto;gap:4px 6px;padding:8px}.shell .cards .test .pdf{display:none}.shell .cards .test>h3,.shell .cards .test>p{grid-column:1}.shell .cards .test>.stamp{grid-area:3/1/4/3}.shell .cards .test>.stamp details{display:inline-block;margin-left:10px}.shell .cards .test>.actions{grid-area:1/2/3/3}}
 @media(pointer:coarse){.shell .cards .test .actions button,.shell .cards .test>.actions summary{min-height:40px;line-height:normal;padding:9px 12px}}`}</style>
-  <aside>
-   <div className="brand"><span className="logo sm">MA</span> Mi Academia</div>
+  <aside onClick={e=>{if((e.target as Element).closest(".nav"))e.currentTarget.classList.remove("showNav")}}><button type="button" className="compactNav" onClick={e=>e.currentTarget.parentElement?.classList.toggle("showNav")}>☰ Secciones</button>
+   <div className="brand"><span className="logo sm">MA</span> Estudio</div>
    <button onClick={()=>V("library")} className={view==="library"?"nav active":"nav"}>▦ Mi biblioteca</button>
    <button onClick={()=>newTest()} className={view==="create"?"nav active":"nav"}>＋ Crear examen</button>
    <button onClick={()=>V("results")} className={view==="results"?"nav active":"nav"}>▤ Mi progreso</button>
@@ -1124,7 +1165,7 @@ export default function Academy(){
    <button className={view==="backup"?"nav active":"nav"} onClick={()=>V("backup")}>🛡 Copia de seguridad</button>
    <button className={view==="achievements"?"nav active":"nav"} onClick={()=>V("achievements")}>🏆 Mis logros</button>
    <button className={view==="audio"?"nav active":"nav"} onClick={()=>V("audio")}>🎧 Mi rincón de audio</button>
-   <div className="account"><small>{session.user.email}</small><button onClick={()=>supabase.auth.signOut()}>Cerrar sesión</button></div>
+   
   </aside>
 
   <main className="main">
@@ -1189,6 +1230,18 @@ export default function Academy(){
    </section>}
 
    {view==="library"&&<>
+<div className="luciaIntro"><div className="hero">
+     <p className="eyebrow">TU PEQUEÑO RINCÓN, TU GRAN META</p>
+     <h2>¡A por tu plaza, Lucía! 💜</h2>
+     <p>{fraseDelDia()}</p>
+     <p style={{marginTop:12,fontStyle:"italic",fontSize:"0.85rem"}}>Con todo mi cariño, Carol Glez.</p>
+    </div>
+    <div className="stats">
+     <div><small>Tests guardados</small><b>{tests.length}</b></div>
+     <div><small>Exámenes realizados</small><b>{results.length}</b></div>
+     <div><small>Nota media</small><b>{results.length?(results.reduce((n,r)=>n+Number(r.score),0)/results.length).toFixed(1):"—"}</b></div>
+    </div>
+    </div><details className="toolGroup"><summary>Buscar, mensajes y preguntas dudosas</summary><div className="libraryTools">
     <details style={{padding:14,borderRadius:12,background:"#f0f7fa",color:"#19394c",marginBottom:12}}>
  <summary style={{cursor:"pointer",fontWeight:650}}>🔍 Buscar preguntas en todos los test</summary>
  <input type="search" value={questionQuery} onChange={e=>setQuestionQuery(e.target.value)} placeholder="Ej. Constitución o artículo 14"/>
@@ -1203,7 +1256,7 @@ export default function Academy(){
  const arr=doubts.list;Mode("study");
  start({id:"",title:"Preguntas dudosas",source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",0);
  }}/>
- <section aria-label="Mi entrenador" style={{background:"#eef5ff",border:"1px solid #d5e4fa",borderRadius:16,padding:15,margin:"14px 0",color:"#203a58"}}>
+ </div></details><section className="studyPlan" aria-label="Mi entrenador" style={{background:"#eef5ff",border:"1px solid #d5e4fa",borderRadius:16,padding:15,margin:"14px 0",color:"#203a58"}}>
    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:6,flexWrap:"wrap"}}>
     <h2 style={{fontSize:17,margin:0,color:"#203a58"}}>Mi entrenador</h2>
     <small style={{fontSize:12,color:"#514082"}}>{streak} {streak===1?"día":"días"} de racha</small>
@@ -1228,17 +1281,6 @@ export default function Academy(){
       <button disabled={saving} onClick={discard}>Descartar examen pendiente</button>
      </div>
     </section>}
-    <div className="hero">
-     <p className="eyebrow">TU PEQUEÑO RINCÓN, TU GRAN META</p>
-     <h2>¡A por tu plaza, Lucía! 💜</h2>
-     <p>{fraseDelDia()}</p>
-     <p style={{marginTop:12,fontStyle:"italic",fontSize:"0.85rem"}}>Con todo mi cariño, Carol Glez.</p>
-    </div>
-    <div className="stats">
-     <div><small>Tests guardados</small><b>{tests.length}</b></div>
-     <div><small>Exámenes realizados</small><b>{results.length}</b></div>
-     <div><small>Nota media</small><b>{results.length?(results.reduce((n,r)=>n+Number(r.score),0)/results.length).toFixed(1):"—"}</b></div>
-    </div>
     <div className="actions" role="group" aria-label="Categorías de tests" style={{display:"flex",flexWrap:"wrap",gap:10,margin:"16px 0"}}>
      <button type="button" className={libraryCategory==="normal"?"primary":""} aria-pressed={libraryCategory==="normal"} onClick={()=>LibraryCategory("normal")}>📘 Test normales ({normalCount})</button>
      <button type="button" className={libraryCategory==="repaso"?"primary":""} aria-pressed={libraryCategory==="repaso"} onClick={()=>LibraryCategory("repaso")}>🔄 Test de repaso ({reviewCount})</button>

@@ -587,97 +587,30 @@ export default function AccesoAcademia({
   ) {
     return (
       <>
-        <div
-          style={{
-            background: azul,
-            color: "#ffffff",
-            borderBottom: "1px solid " + dorado,
-            padding: "12px 20px",
-          }}
-        >
-          <div
-            style={{
-              maxWidth: 1200,
-              margin: "0 auto",
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: 12,
-            }}
-          >
-            <div style={{ overflowWrap: "anywhere" }}>
-              <strong>
-                {esAdmin ? "🛡️ " : "👤 "}
-                {nombreUsuario || emailUsuario}
-              </strong>
-
-              <div
-                style={{
-                  color: "#e5c997",
-                  fontSize: 11,
-                  marginTop: 4,
-                }}
-              >
-                {esAdmin
-                  ? "Administradora"
-                  : "Usuario autorizado"}
-              </div>
-            </div>
-
-            <div
-              style={{
-                display: "flex",
-                gap: 10,
-                flexWrap: "wrap",
-              }}
-            >
-              {esAdmin && (
-                <a
-                  href="https://melilla-calle-a-calle-five.vercel.app"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{
-                    background: "#e5c997",
-                    color: azul,
-                    borderRadius: 8,
-                    padding: "9px 13px",
-                    fontSize: 12,
-                    fontWeight: 700,
-                    textDecoration: "none",
-                  }}
-                >
-                  Gestionar usuarios
-                </a>
-              )}
-
-              <button
-                onClick={cerrarSesion}
-                disabled={ocupado}
-                style={{
-                  ...boton,
-                  width: "auto",
-                  padding: "9px 13px",
-                  fontSize: 12,
-                }}
-              >
-                Cerrar sesión
-              </button>
-            </div>
-          </div>
-
-          {error && (
-            <p
-              role="alert"
-              style={{
-                color: "#ffb5b5",
-                textAlign: "center",
-              }}
-            >
-              {error}
-            </p>
-          )}
-        </div>
+<div className="campusBar">
+<style>{`
+.campusBar{background:#442693;color:white;padding:6px clamp(10px,2vw,24px);font:500 13px/1.35 system-ui}
+.campusInner{display:flex;align-items:center;gap:12px;max-width:1220px;margin:auto;flex-wrap:wrap}
+.campusInner>b{font-size:16px;letter-spacing:-.3px;margin-right:auto;color:white}
+.campusInner details{position:relative;z-index:1250}
+.campusInner summary{list-style:none;padding:8px 12px;border:1px solid #ffffff50;background:#ffffff14;border-radius:9px;color:white;font:600 13px/1.3 system-ui;cursor:pointer}
+.campusInner summary::-webkit-details-marker{display:none}
+.campusMenu{position:absolute;right:0;top:calc(100% + 6px);display:grid;gap:6px;background:white;color:#1b344d;border:1px solid #dee5ee;padding:10px;border-radius:12px;box-shadow:0 10px 28px #12274126;width:min(270px,90vw);box-sizing:border-box}
+.campusMenu small{overflow-wrap:anywhere;padding:4px;font-size:12px;color:#425368}
+.campusMenu :is(a,button){display:block;font:600 13px/1.3 system-ui;text-decoration:none;text-align:left;width:100%;padding:11px 10px;box-sizing:border-box;color:#203a58;background:#edf4fc;cursor:pointer;border:none;border-radius:8px}
+.campusMenu :is(a,button):hover{background:#dcecff}
+.campusMenu button:last-child.logout{color:#94384b;background:#fff3f4}
+.campusMenu div:empty,#liveSlot:empty{display:none}
+#liveSlot>div{display:flex;gap:10px;align-items:center;color:#e3f2ff;font-size:12px;flex-wrap:wrap}
+#liveSlot button{background:#ffffff14;color:white;font:600 12px system-ui;border:0;border-radius:8px;cursor:pointer;padding:9px}
+@media(max-width:680px){.campusInner{gap:4px}.campusInner>b{font-size:14px}#liveSlot{order:3;flex:1 0 100%}#liveSlot>div{justify-content:space-between;gap:3px}#liveSlot button{padding:7px 9px}}
+`}</style>
+<div className="campusInner"><b>El Rincón de Lucía</b><div id="liveSlot"/><details onToggle={e=>{const el=e.currentTarget;if(!el.open)return;const close=(ev:Event)=>{if(!el.contains(ev.target as Node)){el.open=false;document.removeEventListener("pointerdown",close)}};document.addEventListener("pointerdown",close);el.addEventListener("toggle",()=>document.removeEventListener("pointerdown",close),{once:true})}} onKeyDown={e=>{if(e.key==="Escape")e.currentTarget.open=false}} onBlur={e=>{if(e.relatedTarget&&!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}}>
+<summary>⚙ Ajustes ▾</summary><div className="campusMenu" onClick={e=>{if((e.target as Element).closest("button,a"))e.currentTarget.closest("details")?.removeAttribute("open")}}>
+<small>{nombreUsuario||emailUsuario} · {esAdmin?"Administradora":"Usuario"}</small>
+{esAdmin&&<a href="https://melilla-calle-a-calle-five.vercel.app" target="_blank" rel="noopener noreferrer">Gestionar usuarios</a>}
+<button className="logout" onClick={cerrarSesion} disabled={ocupado}>Cerrar sesión</button>
+</div></details></div>{error&&<p role="alert">{error}</p>}</div>
 
         <div key={usuarioId}>{children}</div>
       </>
