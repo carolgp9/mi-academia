@@ -1,7 +1,7 @@
 "use client";
 import {Camino,useDoubts} from "./Camino";
 
-import {useEffect,useState,useRef} from "react";
+import {useEffect,useState,useRef,useMemo} from "react";
 import {supabase} from "@/lib/supabase";
 
 function tituloVisible(value:string){
@@ -220,6 +220,42 @@ function seeded<T,>(items:T[],seed:string):T[]{
   [a[i],a[j]]=[a[j],a[i]];
  }
  return a;
+}
+
+function luciaPlan(library:{title:string;questions:Q[]}[],history:{test_title:string;total:number;correct:number}[],faults:Map<string,number>,seed:string,size:number){
+ const scores=new Map<string,{n:number;ok:number}>();
+ const norm=(x:string)=>tituloVisible(x).toLowerCase().replace(/\s+/g," ").trim();
+ for(const h of history){
+  if(!(h.total>0))continue;
+  const name=norm(h.test_title),prev=scores.get(name)||{n:0,ok:0};
+  prev.n+=Number(h.total);prev.ok+=Number(h.correct);scores.set(name,prev);
+ }
+ const rows=new Map<string,{q:Q;rate:number;name:string;fail:number}>();
+ for(const t of library){
+  const value=scores.get(norm(t.title)),rate=value?value.ok/value.n:2;
+  for(const q of t.questions){
+   if(!Number.isInteger(q.correctIndex)||q.correctIndex<0||q.correctIndex>=q.options.length)continue;
+   const k=keyOf(q),old=rows.get(k);
+   if(!old||rate<old.rate)rows.set(k,{q,rate,name:tituloVisible(t.title),fail:faults.get(k)||0});
+  }
+ }
+ const all=seeded(Array.from(rows.values()),seed);
+ const review=all.filter(x=>x.fail>0).sort((a,b)=>b.fail-a.fail);
+ const fresh=all.filter(x=>!x.fail&&x.rate===2);
+ const focus=all.filter(x=>!x.fail&&x.rate<2).sort((a,b)=>a.rate-b.rate);
+ const counts=[0,0,0],questions:Q[]=[];
+ let target="";
+ function take(items:typeof all,n:number,index:number){
+  for(const row of items.splice(0,Math.min(n,size-questions.length))){
+   counts[index]++;questions.push(row.q);
+   if(index===2&&!target)target=row.name;
+  }
+ }
+ take(review,Math.round(size/3),0);
+ take(fresh,Math.floor(size/2),1);
+ take(focus,size,2);take(fresh,size,1);take(review,size,0);
+ const detail=counts.map((n,i)=>n?n+" "+["de repaso","de test sin hacer","de refuerzo"][i]:"").filter(Boolean).join(" · ");
+ return {questions:seeded(questions,seed+"mix"),detail,target,counts}
 }
 
 function correctionStyle(correct:boolean,selected:boolean):import("react").CSSProperties{
@@ -890,31 +926,17 @@ export default function Academy(){
   start(t,shuffle?randomize(t.questions):[...t.questions],"normal",limit);
  }
 
- function personalizedTest(minutes:number){
-  if(pending||!loaded||saving)return;
-  const amount=minutes===10?15:45;
-  const seed=dailyDate()+session.user.id+"plan";
+ const coachRuns=activities.filter(r=>r.study_date===today&&r.test_title?.startsWith("Sesión personalizada")).length;
+ const coach=useMemo(()=>{
   const failed=new Map(errors.map(e=>[e.question_key,e.times_failed]));
-  const totals=new Map<string,{correct:number;total:number}>();
-  for(const r of results){
-   const key=tituloVisible(r.test_title);
-   const v=totals.get(key)||{correct:0,total:0};
-   v.correct+=r.correct;v.total+=r.total;totals.set(key,v);
-  }
-  const weights=new Map<string,number>();
-  for(const t of tests){
-   const v=totals.get(t.title);
-   const score=v?.total?1-v.correct/v.total:0.35;
-   for(const q of t.questions)if(q.correctIndex>=0)weights.set(keyOf(q),score);
-  }
-  const ordered=seeded(pool,seed);
-  const review=ordered.filter(q=>failed.has(keyOf(q))).sort((a,b)=>(failed.get(keyOf(b))||0)-(failed.get(keyOf(a))||0));
-  const other=ordered.filter(q=>!failed.has(keyOf(q))).sort((a,b)=>(weights.get(keyOf(b))||0)-(weights.get(keyOf(a))||0));
-  const n=Math.ceil(amount/3);
-  const arr=seeded([...review.slice(0,n),...other,...review.slice(n)].slice(0,amount),seed+"mix");
-  if(!arr.length){M("Todavía no hay preguntas disponibles.");return;}
+  const seed=today+uid+"plan"+coachRuns;
+  return [30,10].map(size=>luciaPlan(tests,results,failed,seed,size))
+ },[tests,results,errors,uid,today,coachRuns]);
+ function personalizedTest(index:number){
+  const arr=coach[index].questions;
+  if(!arr.length||pending||!loaded||saving)return;
   Mode("study");M("");
-  start({id:"",title:"Sesión personalizada · "+dailyDate(),source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",0);
+  start({id:"",title:"Sesión personalizada · Mi entrenador · "+dailyDate(),source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",0);
  }
 
  function startDaily(){
@@ -1163,19 +1185,22 @@ export default function Academy(){
  const arr=doubts.list;Mode("study");
  start({id:"",title:"Preguntas dudosas",source_name:"",questions:arr,created_at:new Date().toISOString()},arr,"daily",0);
  }}/>
- <section style={{background:"#e6f4f3",border:"1px solid #cce6e3",borderRadius:18,padding:18,margin:"14px 0",color:"#143d48"}}>
-              <h2 style={{margin:0,fontSize:19,color:"#143d48"}}>¿Qué estudio hoy?</h2>
-              <p style={{fontSize:14,lineHeight:1.5,color:"#325662",margin:"8px 0 14px"}}>Hasta 45 preguntas o 15 en la sesión corta. Primero seleccionamos errores frecuentes y temas con menos aciertos. {pending?"Continúa el examen pendiente antes de empezar.":""}</p>
-              <div style={{display:"flex",gap:9,flexWrap:"wrap"}}>
-                {([30,10] as const).map(minutes=>(
-                  <button type="button" key={minutes} disabled={!!pending||!loaded||saving||!pool.length} onClick={()=>personalizedTest(minutes)}
-                    style={{flex:"1 1 145px",borderRadius:12,padding:"13px 9px",fontSize:14,fontWeight:650,border:"1px solid #16716e",background:minutes===30?"#166863":"white",color:minutes===30?"white":"#155653",opacity:(!!pending||!loaded||saving||!pool.length)?0.55:1}}>
-                    {minutes===30?"Sesión de hoy · 30 min":"Solo tengo 10 minutos"}
-                  </button>
-                ))}
-              </div>
-              <p style={{fontSize:12,color:"#446574",margin:"10px 0 0"}}>Duración orientativa, sin cuenta atrás. <a style={{color:"#14585c",textDecoration:"underline"}} href="https://mi-academia-app.vercel.app/">Combinar las tres materias en Mi Academia</a></p>
-            </section>
+ <section aria-label="Mi entrenador" style={{background:"#eef5ff",border:"1px solid #d5e4fa",borderRadius:16,padding:15,margin:"14px 0",color:"#203a58"}}>
+   <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:6,flexWrap:"wrap"}}>
+    <h2 style={{fontSize:17,margin:0,color:"#203a58"}}>Mi entrenador</h2>
+    <small style={{fontSize:12,color:"#514082"}}>{streak} {streak===1?"día":"días"} de racha</small>
+   </div>
+   <p style={{fontSize:14,margin:"9px 0",lineHeight:1.45,color:"#264661"}}>{pending?"Continúa el examen pendiente antes de empezar otra sesión.":coach[0].detail||"Añade test con soluciones para preparar tu sesión."}</p>
+   {!pending&&coach[0].target&&<p style={{fontSize:13,overflowWrap:"anywhere",margin:"5px 0 10px"}}>Para reforzar · {coach[0].target}</p>}
+   <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+    {coach.map((plan,i)=>i===1&&plan.questions.length===coach[0].questions.length?null:
+     <button type="button" key={i} disabled={!!pending||!loaded||saving||!plan.questions.length} onClick={()=>personalizedTest(i)}
+      style={{flex:"1 1 124px",padding:"10px 6px",minHeight:42,fontSize:13,borderRadius:11,background:i?"white":"#305d94",color:i?"#305d94":"white",border:"1px solid #305d94",opacity:pending||!loaded||saving||!plan.questions.length ? 0.55 : 1}}>
+      {i?"Rápida":"Empezar"}{plan.questions.length?" · "+plan.questions.length+" preg.":""}
+     </button>)}
+   </div>
+   <p style={{fontSize:12,margin:"10px 0 0",color:"#36536c"}}>Sin cronómetro · Corrección al responder. <a style={{color:"#305d94",textDecoration:"underline"}} href="https://mi-academia-app.vercel.app/">Combinar las tres materias</a></p>
+ </section>
     {pending&&<section className="panel">
      <h2>💾 Tu examen pendiente</h2>
      <p>{tituloVisible(pending.active.title)}</p>
@@ -1403,7 +1428,7 @@ export default function Academy(){
     <p>{dayActivities.length} test realizados · Nota media: {dayActivities.length?(dayActivities.reduce((n,r)=>n+Number(r.score),0)/dayActivities.length).toFixed(2):"—"}</p>
     {dayActivities.map(r=><div key={r.id} style={{padding:12,borderBottom:"1px solid #ddd"}}>
      <b>{tituloVisible(r.test_title)}</b>
-     <p>{r.test_type==="daily"?"Reto diario":r.test_type==="sim"?"Simulacro":r.test_type==="errors"?"Test de errores":"Test"} · Nota: {Number(r.score).toFixed(2)} / 10 · {r.correct} aciertos · {r.incorrect} errores · {r.unanswered} sin responder</p>
+     <p>{r.test_type==="daily"?(r.test_title?.includes("Mi entrenador")?"Mi entrenador":"Reto diario"):r.test_type==="sim"?"Simulacro":r.test_type==="errors"?"Test de errores":"Test"} · Nota: {Number(r.score).toFixed(2)} / 10 · {r.correct} aciertos · {r.incorrect} errores · {r.unanswered} sin responder</p>
      <button disabled={calendarBusy} onClick={()=>{DeleteTarget(r.id);DeleteMessage("");}} style={{padding:10,borderRadius:10,background:"#fee2e2",color:"#991b1b"}}>🗑 Eliminar registro</button>
      {deleteTarget===r.id&&<div style={{marginTop:10,padding:12,background:"#fff1f2",borderRadius:10}}>
       <p>¿Eliminar este resultado del calendario y de Mi progreso? El test original se conservará.</p>
