@@ -1093,7 +1093,25 @@ export default function Academy(){
   </form>
  </main>;
 
- return <div className="shell">
+ return <div className="shell"><style>{`.shell .cards{gap:5px}
+.shell .cards .test{grid-template-columns:auto minmax(0,1fr) auto auto;gap:2px 10px;padding:6px 10px;overflow:visible;min-height:0}
+.shell .cards .test>.stamp{grid-area:1/3/3/4;font-size:12px;line-height:1.35}
+.shell .cards .test>.actions{grid-area:1/4/3/5;gap:4px}
+.shell .cards .test>.stamp summary{color:#563fab;cursor:pointer}
+.shell .cards .test>.stamp p{padding:5px 0}
+.shell .cards .test>.actions summary{cursor:pointer;list-style:none;padding:0 10px;line-height:32px;font-size:19px;border-radius:8px;background:#f2effc}
+.shell .cards .test>.actions details{position:relative}
+.shell .cards .test>.actions details div{position:absolute;right:0;top:100%;display:grid;background:white;padding:6px;gap:5px;border:1px solid #e6dff3;border-radius:10px;box-shadow:0 6px 16px #21174322;z-index:5}
+.shell .cards .test:has(.actions details[open]){position:relative;z-index:6}
+.shell .cards .test:last-child:not(:first-child) .actions details div{top:auto;bottom:100%}
+.shell .cards .test .actions button{min-height:31px;font-size:12px}
+.shell .cards .test .actions .delete{color:#93223e}
+.shell .hero{padding:12px 16px;margin-bottom:9px}
+.shell .hero h2{font-size:21px;margin:2px 0}
+.shell .stats{margin:8px 0;gap:7px}.shell .stats div{padding:8px 12px}.shell .stats b{font-size:19px}
+@media(min-width:801px){.shell aside{width:174px;padding:12px 9px;gap:5px}.shell .main{margin-left:174px;padding:15px 18px}.shell aside .nav{font-size:12px;padding:8px}.shell aside .brand{margin-bottom:10px}}
+@media(max-width:720px){.shell .cards .test{grid-template-columns:minmax(0,1fr) auto;gap:4px 6px;padding:8px}.shell .cards .test .pdf{display:none}.shell .cards .test>h3,.shell .cards .test>p{grid-column:1}.shell .cards .test>.stamp{grid-area:3/1/4/3}.shell .cards .test>.stamp details{display:inline-block;margin-left:10px}.shell .cards .test>.actions{grid-area:1/2/3/3}}
+@media(pointer:coarse){.shell .cards .test .actions button,.shell .cards .test>.actions summary{min-height:40px;line-height:normal;padding:9px 12px}}`}</style>
   <aside>
    <div className="brand"><span className="logo sm">MA</span> Mi Academia</div>
    <button onClick={()=>V("library")} className={view==="library"?"nav active":"nav"}>▦ Mi biblioteca</button>
@@ -1242,19 +1260,20 @@ export default function Academy(){
     </div>:<div className="cards">
      {visibleTests.map(t=><article className="test" key={t.id}>
       <span className="pdf">{categoryOf(t)==="repaso"?"REPASO":"NORMAL"}</span>
-      <h3>{t.title}</h3>
+      <h3>{t.title.replace(/_+/g," ").replace(/\s*-\s*/g," · ").replace(/\s+/g," ").trim()}</h3>
 {(()=>{
  const rows=results.filter(r=>r.test_id?r.test_id===t.id:tituloVisible(r.test_title)===t.title&&tests.filter(v=>v.title===t.title).length===1);
- return <div style={{fontSize:13,margin:"6px 0"}}>
+ return <div className="stamp">
  <strong style={{color:rows.length?"#08735b":"#536681"}}>{rows.length?"✓ Realizado · "+rows.length+(rows.length===1?" vez":" veces"):"Pendiente"}{pending?.active?.id===t.id?" · En curso":""}</strong>
  {!!rows.length&&<details><summary style={{cursor:"pointer"}}>Mis intentos</summary>{rows.map(r=><p key={r.id}>{new Date(r.created_at).toLocaleString("es-ES")} · {Number(r.score).toFixed(2)}/10 <button disabled={calendarBusy||!calendarReady} onClick={()=>deleteResult(r)}>Borrar intento</button></p>)}</details>}
  </div>
 })()}
       <p>{t.questions?.length||0} preguntas · {new Date(t.created_at).toLocaleDateString("es-ES")}</p>
       <div className="actions">
-       <button className="primary" onClick={()=>open(t)}>Abrir test →</button>
+       <button className="primary" onClick={()=>open(t)}>Abrir</button>
+       <details name="test-tools" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}} onKeyDown={e=>{if(e.key==="Escape")e.currentTarget.open=false}}><summary aria-label={"Opciones de "+t.title}>⋮</summary><div onClick={e=>e.currentTarget.closest("details")?.removeAttribute("open")}>
        <button disabled={changingCategory!==null} onClick={()=>changeCategory(t)}>{changingCategory===t.id?"Moviendo…":categoryOf(t)==="normal"?"Mover a repaso":"Mover a normales"}</button>
-       <button className="delete" disabled={changingCategory===t.id} onClick={()=>del(t.id)}>Borrar test</button>
+       <button className="delete" disabled={changingCategory===t.id} onClick={()=>del(t.id)}>Borrar test</button></div></details>
       </div>
      </article>)}
     </div>}
