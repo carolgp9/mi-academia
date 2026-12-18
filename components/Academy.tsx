@@ -13,7 +13,7 @@ type Q={question:string;options:string[];correctIndex:number;explanation:string}
 type TestCategory="normal"|"repaso";
 type T={id:string;title:string;source_name:string;questions:Q[];created_at:string;category?:TestCategory};
 type ErrorRow={question_key:string;question:string;options:string[];correct_index:number;explanation:string;source_title:string;times_failed:number;consecutive_correct:number};
-type R={id:string;test_title:string;score:number;correct:number;total:number;created_at:string};
+type R={id:string;test_id?:string|null;test_title:string;score:number;correct:number;total:number;created_at:string};
 
 function categoryOf(t:T):TestCategory{return t.category==="repaso"?"repaso":"normal";}
 function keyOf(q:Q){return JSON.stringify([q.question.trim().toLowerCase().replace(/\s+/g," "),q.options.map(x=>x.trim().toLowerCase()).sort()]);}
@@ -651,7 +651,7 @@ export default function Academy(){
   if(linked){await deleteActivity(linked);return;}
   CalendarBusy(true);
   try{
-   const response=await supabase.from("results").delete().eq("id",r.id).select("id");
+   const response=await supabase.from("results").delete().eq("user_id",uid).eq("id",r.id).select("id");
    if(response.error)throw response.error;
    if(!response.data?.length)throw Error("No se pudo borrar el resultado. Revisa los permisos de Supabase.");
    await reloadProgress();M("Resultado eliminado.");
@@ -1243,11 +1243,18 @@ export default function Academy(){
      {visibleTests.map(t=><article className="test" key={t.id}>
       <span className="pdf">{categoryOf(t)==="repaso"?"REPASO":"NORMAL"}</span>
       <h3>{t.title}</h3>
+{(()=>{
+ const rows=results.filter(r=>r.test_id?r.test_id===t.id:tituloVisible(r.test_title)===t.title&&tests.filter(v=>v.title===t.title).length===1);
+ return <div style={{fontSize:13,margin:"6px 0"}}>
+ <strong style={{color:rows.length?"#08735b":"#536681"}}>{rows.length?"✓ Realizado · "+rows.length+(rows.length===1?" vez":" veces"):"Pendiente"}{pending?.active?.id===t.id?" · En curso":""}</strong>
+ {!!rows.length&&<details><summary style={{cursor:"pointer"}}>Mis intentos</summary>{rows.map(r=><p key={r.id}>{new Date(r.created_at).toLocaleString("es-ES")} · {Number(r.score).toFixed(2)}/10 <button disabled={calendarBusy||!calendarReady} onClick={()=>deleteResult(r)}>Borrar intento</button></p>)}</details>}
+ </div>
+})()}
       <p>{t.questions?.length||0} preguntas · {new Date(t.created_at).toLocaleDateString("es-ES")}</p>
       <div className="actions">
        <button className="primary" onClick={()=>open(t)}>Abrir test →</button>
        <button disabled={changingCategory!==null} onClick={()=>changeCategory(t)}>{changingCategory===t.id?"Moviendo…":categoryOf(t)==="normal"?"Mover a repaso":"Mover a normales"}</button>
-       <button className="delete" disabled={changingCategory===t.id} onClick={()=>del(t.id)}>Borrar</button>
+       <button className="delete" disabled={changingCategory===t.id} onClick={()=>del(t.id)}>Borrar test</button>
       </div>
      </article>)}
     </div>}
