@@ -609,7 +609,7 @@ export default function AccesoAcademia({
 <summary>⚙ Ajustes ▾</summary><div className="campusMenu" onClick={e=>{if((e.target as Element).closest("button,a"))e.currentTarget.closest("details")?.removeAttribute("open")}}>
 <small>{nombreUsuario||emailUsuario} · {esAdmin?"Administradora":"Usuario"}</small>
 {esAdmin&&<a href="https://melilla-calle-a-calle-five.vercel.app" target="_blank" rel="noopener noreferrer">Gestionar usuarios</a>}
-<button className="logout" onClick={cerrarSesion} disabled={ocupado}>Cerrar sesión</button>
+<ViewChoice id={usuarioId}/><button className="logout" onClick={cerrarSesion} disabled={ocupado}>Cerrar sesión</button>
 </div></details></div>{error&&<p role="alert">{error}</p>}</div>
 
         <div key={usuarioId}>{children}</div>
@@ -1214,3 +1214,55 @@ export default function AccesoAcademia({
   );
 }
 
+
+function ViewChoice({id}:{id:string}){
+ const [view,setView]=useState("compact");
+ const [note,setNote]=useState("En este dispositivo");
+ const key="vista-v1:"+id;
+ function apply(v:string){
+ if(v==="normal"||v==="large")document.documentElement.dataset.view=v;
+ else delete document.documentElement.dataset.view;
+ setView(v);
+ }
+ useEffect(()=>{
+ function read(){try{apply(localStorage.getItem(key)||"compact")}catch{apply("compact")}}
+ read();window.addEventListener("storage",read);
+ return ()=>{window.removeEventListener("storage",read);delete document.documentElement.dataset.view}
+ },[key]);
+ function choose(v:string){apply(v);try{localStorage.setItem(key,v);setNote("Guardada en este dispositivo")}catch{setNote("Solo en esta sesión")}}
+ return <fieldset className="viewPick"><style>{`
+.viewPick{display:block;min-width:0;margin:6px 0 10px;padding:0;border:0;text-align:left;color:inherit;font:600 13px/1.35 system-ui}
+.viewPick legend{padding:0 0 6px;font-size:13px;font-weight:650}
+.viewPick .sizes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;background:#d9e5ee80;border-radius:10px;padding:3px}
+.viewPick .sizes label{position:relative;display:grid;justify-items:center;align-content:center;gap:3px;cursor:pointer;min-height:52px;padding:3px 0;font:600 11px/1.25 system-ui;margin:0;color:inherit;border:1px solid transparent;border-radius:8px}
+.viewPick .sizes input[type=radio]{position:absolute;width:100%;height:100%;inset:0;opacity:0;margin:0;cursor:pointer}
+.viewPick .sizes label:has(:checked){background:var(--view-accent,#643bc6);color:white!important}
+.viewPick .sizes label:has(:focus-visible){outline:3px solid #e59629;outline-offset:1px}
+.viewPick em{font:650 13px/1.15 system-ui;color:inherit}
+.viewPick label:nth-child(2) em{font-size:16px}
+.viewPick label:last-child em{font-size:19px}
+.viewPick output{display:block;font:400 11px/1.4 system-ui;margin-top:5px;color:inherit}
+.campusMenu{max-height:76dvh;overflow:auto}
+html[data-view="normal"]{--view-copy:15px;--view-label:14px;--view-heading:18px;--view-pad:13px;--view-gap:10px;--view-hit:41px;--view-big:17px}
+html[data-view="large"]{--view-copy:17px;--view-label:16px;--view-heading:21px;--view-pad:17px;--view-gap:14px;--view-hit:46px;--view-big:19px}
+html[data-view] body :is(main,.main,#home,#app) :is(.panel,.card,.studyDesk,article,.tile,.module-card,.studyTile,.module,.stat,.studyPlan,.practiceSetup,.stats>div):not(.leaflet-container *){padding:var(--view-pad)!important;min-width:0;overflow-wrap:anywhere}
+html[data-view] body :is(main,.main,#home,#app) :is(.cards,.modules,.setupFields,.grid,.tileGrid,.dailyRow,.stats,.examconfig){gap:var(--view-gap)!important}
+html[data-view] body :is(main,.main,#home,#app) details:not(.actions details,.leaflet-container *){padding:calc(var(--view-pad) - 4px) var(--view-pad)!important}
+html[data-view] body :is(main,.main,#home,#app) :is(p,label,summary,.topic,.tileLabel,.muted,.stamp,.studyDesk,.line,.info,.studyRow,.field,.nav):not(.leaflet-container *, .viewPick *){font-size:var(--view-copy)!important;line-height:1.45!important;overflow-wrap:anywhere}
+html[data-view] body :is(main,.main,#home,#app) :is(h3,.module-card h3,.module h2,.tile b,.test h3,.card h2,.studyPlan h2,.practiceSetup h2):not(.leaflet-container *){font-size:var(--view-heading)!important;line-height:1.3!important;overflow-wrap:anywhere}
+html[data-view] body :is(main,.main,#home,#app) small:not(.leaflet-container *){font-size:var(--view-label)!important;line-height:1.35}
+html[data-view] body :is(main,.main,#home,#app) :is(button,select,input[type="number"],input[type="search"],input[type="date"]):not(.leaflet-container *,.monthGrid *,#days *,.icon-button,.tile,.module-card,.studyTile,.option,.answer,.viewPick *,[aria-label*="zoom" i]){min-height:var(--view-hit)!important;font-size:var(--view-label)!important;line-height:1.3!important;white-space:normal;max-width:100%}
+html[data-view] body :is(main,.main,#home,#app) select{height:auto!important;min-width:0}
+html[data-view="large"] body :is(.option,.answer){font-size:19px;line-height:1.45}
+html[data-view] .shell aside .nav,html[data-view] body>nav button{font-size:var(--view-label)!important;min-height:var(--view-hit)!important}
+html[data-view] body .shell aside{overflow-y:auto}
+html[data-view] body .modules .module-card{display:flex;flex-direction:column;text-align:center}
+html[data-view] body .module-group .modules{grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr))}
+html[data-view] body #list .grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,165px),1fr))}
+html[data-view] body .setupFields .field{min-width:0}
+html[data-view] body .studyDesk .deskgrid{grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr))}
+@media(max-width:850px){html[data-view] body .shell .cards .test{grid-template-columns:minmax(0,1fr) auto;gap:5px 8px}html[data-view] .shell .cards .test .pdf{display:none}html[data-view] .shell .cards .test>h3,html[data-view] .shell .cards .test>p{grid-column:1}html[data-view] .shell .cards .test>.stamp{grid-area:3/1/4/3}html[data-view] .shell .cards .test>.actions{grid-area:1/2/3/3}}
+@media(max-width:600px){html[data-view]{--view-pad:11px;--view-gap:7px}html[data-view] body :is(.stats,.dailyRow,.setupFields,.examconfig){grid-template-columns:minmax(0,1fr)!important}html[data-view] body .stats>div{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}html[data-view] body>nav button{font-size:13px!important;flex-direction:column}html[data-view] body .shell .cards .test>.actions{flex-wrap:wrap}html[data-view] body :is(.line,.studyRow){flex-wrap:wrap}}
+@media(pointer:coarse){html[data-view] body :is(main,.main,#app) select{min-height:44px!important;font-size:max(16px,var(--view-copy))!important}}
+`}</style><legend>Vista</legend><div className="sizes">{["compact","normal","large"].map((v,i)=><label key={v}><input type="radio" name="studyView" checked={view===v} onChange={()=>choose(v)}/><em aria-hidden="true">Aa</em>{["Compacta","Normal","Ampliada"][i]}</label>)}</div><output aria-live="polite">{note}</output></fieldset>
+}
