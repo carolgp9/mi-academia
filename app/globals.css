@@ -52,3 +52,15 @@ h1{font-size:24px}h2{font-size:18px}
 .cards .test .actions button{white-space:nowrap;padding:6px 9px;font-size:11px}
 .cards .test:hover{transform:none}
 @media(max-width:600px){.cards .test{grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto auto;gap:4px 8px}.cards .test .actions{grid-column:2;grid-row:3;justify-content:flex-start;flex-wrap:wrap}}
+
+.shell .main>.panel:has(>label>select){padding:15px;max-width:780px;margin:8px auto;border-radius:13px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;align-items:center}
+.shell .main>.panel:has(>label>select)>:not(label){grid-column:1/-1;margin:0}
+.shell .main>.panel:has(>label>select)>h2{font-size:19px}
+.shell .main>.panel:has(>label>select)>p{font-size:13px}
+.shell .main>.panel:has(>label>select)>label{font-size:13px;margin:0;min-width:0}
+.shell .main>.panel:has(>label>select)>label>select,.shell .examconfig select{padding:7px 9px;border-radius:8px;font-size:14px;margin:4px 0 0;min-height:38px}
+.shell .main>.panel:has(>label>select)>button{justify-self:start}
+.shell .examconfig{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:8px;margin:9px 0}
+.shell .examconfig label{display:block}
+@media(max-width:540px){.shell .main>.panel:has(>label>select){grid-template-columns:1fr}}
+@media(pointer:coarse){.shell .main>.panel:has(>label>select)>label>select,.shell .examconfig select{min-height:44px;font-size:16px}}
