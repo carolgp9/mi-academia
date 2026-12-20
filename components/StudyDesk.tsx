@@ -80,6 +80,59 @@ function studyDesk(root:HTMLElement,id:string,rows:Mark[],night=true){
  const remaining=Math.max(0,config.goal-current);
  const countdown=config.date?Math.round((Date.parse(config.date)-Date.parse(today))/86400000):null;
  const caption=node(box,"summary","Modo oposición · "+(remaining?current+"/"+config.goal+" "+config.unit:"Meta cumplida")+(countdown===null?"":countdown>0?" · Faltan "+countdown+" días":countdown===0?" · Hoy es el examen":" · Examen pasado"));
+ const weekKey="coach-days-v1:"+id;
+ const offset=(new Date().getDay()+6)%7;
+ const monday=dateAt(offset);
+ const thisWeek=data.filter(r=>r.date>=monday);
+ const trained=new Set(thisWeek.map(r=>r.date));
+ const countWeek=thisWeek.reduce((sum,r)=>sum+Number(r.total),0);
+ const lastWeek=data.filter(r=>r.date>=dateAt(offset+7)&&r.date<monday);
+ const recent=data.slice(-5);
+ const countRecent=recent.reduce((sum,r)=>sum+Number(r.total),0);
+ const weekly=node(box,"div");
+ weekly.style.cssText="margin:9px 0;padding:10px;border:1px solid #8eabb566;border-radius:10px";
+ const topRow=node(weekly,"div");
+ topRow.style.cssText="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap";
+ const titleWeek=node(topRow,"b","Esta semana");
+ const choose=node(topRow,"select");
+ choose.style.cssText="width:auto;padding:5px 8px";
+ choose.setAttribute("aria-label","Objetivo de días por semana");
+ for(let n=1;n<=7;n++)node(choose,"option",n+(n===1?" día":" días")+" por semana").value=String(n);
+ const saved=Number(localRead(weekKey,4));
+ choose.value=String(Number.isInteger(saved)&&saved>=1&&saved<=7?saved:4);
+ const strip=node(weekly,"div");
+ strip.style.cssText="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:9px 0";
+ ["L","M","X","J","V","S","D"].forEach((label,j)=>{
+   const keyDay=dateAt(offset-j),sum=daily.get(keyDay)||0;
+   const cell=node(strip,"div");
+   cell.style.cssText="text-align:center;padding:5px 0;border-radius:7px;"+(sum?"background:#10685f;color:#fff;":"background:#8297aa1c;")+(j===offset?"outline:2px solid #b58941;":"");
+   cell.title=keyDay+" · "+sum+" preguntas";
+   node(cell,"small",label);node(cell,"div",j>offset?"·":String(sum));
+ });
+ node(weekly,"p",countWeek+" preguntas"+(countWeek?" · "+pct(rate(thisWeek))+" de aciertos":"")+(lastWeek.length?" · Semana anterior "+pct(rate(lastWeek)):""));
+ const advice=node(weekly,"p");
+ const notice=node(weekly,"small");
+ const heading=caption.textContent||"";
+ function refreshWeek(){
+   const target=Number(choose.value),done=trained.size>=target;
+   const missing=Math.max(0,target-trained.size);
+   const capacity=7-offset-(trained.has(today)?1:0);
+   titleWeek.textContent="Esta semana · "+trained.size+"/"+target+" días";
+   let duration=15,reason="Alterna repaso y preguntas nuevas.";
+   if(!remaining){duration=0;reason="Objetivo diario cumplido. Puedes dejarlo aquí."}
+   else if(done){duration=0;reason="Meta semanal cumplida. Hoy puedes descansar o repasar por tu cuenta."}
+   else if(countRecent<10){duration=5;reason="Empieza con una sesión corta para conocer tu nivel."}
+   else if(rate(recent)<0.65){duration=10;reason="Repasa errores antes de añadir preguntas nuevas."}
+   else if(rate(recent)>=0.85){duration=30;reason="Buen porcentaje de aciertos. Prueba una sesión más larga."}
+   const budget=config.unit==="minutos"?remaining:remaining/1;
+   if(duration)duration=[30,15,10,5].find(n=>n<=duration&&n<=budget)??5;
+   caption.textContent=heading+" · "+(duration?"Sugerencia: "+duration+" min":"Meta alcanzada");
+   advice.textContent=(duration?"Hoy, "+duration+" min. ":"")+reason+(missing>capacity?" Retoma el lunes sin acumular sesiones.":"");
+   notice.textContent="Se cuentan días con resultados guardados, de lunes a domingo. La sugerencia usa hasta cinco sesiones recientes. Meta local por cuenta.";
+ }
+ choose.onchange=()=>{refreshWeek();if(!localWrite(weekKey,Number(choose.value)))notice.textContent="Cambio temporal. No se pudo guardar la meta."};
+ refreshWeek();
+
  const grid=node(box,"div","","deskgrid");
  const tile=(title:string,value:string)=>{const div=node(grid,"div");node(div,"b",title);node(div,"div",value);return div};
  let streak=daily.has(today)?0:1;const start=streak;while(daily.has(dateAt(streak)))streak++;
@@ -117,6 +170,6 @@ export function Desk({id,rows,active,show}:{id:string,rows:Mark[],active:boolean
  const source=JSON.stringify(rows);
  useEffect(()=>{if(!id)return;studyTheme(id);return ()=>{document.documentElement.classList.remove("studyNight")}},[id]);
  useEffect(()=>{if(!id||!active)return;return studyClock(id,()=>true)},[id,active]);
- useEffect(()=>{if(ref.current&&id&&show)studyDesk(ref.current,id,JSON.parse(source))},[id,show,source]);
+ useEffect(()=>{if(ref.current&&show){if(id)studyDesk(ref.current,id,JSON.parse(source));else ref.current.replaceChildren()}},[id,show,source]);
  return show?<div ref={ref}/>:null
 }

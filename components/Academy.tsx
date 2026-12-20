@@ -939,7 +939,7 @@ export default function Academy(){
  const coach=useMemo(()=>{
   const failed=new Map(errors.map(e=>[e.question_key,e.times_failed]));
   const seed=today+uid+"plan"+coachRuns;
-  return [30,10].map(size=>luciaPlan(tests,results,failed,seed,size))
+  return [30,5,10,15].map(size=>luciaPlan(tests,results,failed,seed,size))
  },[tests,results,errors,uid,today,coachRuns]);
  function personalizedTest(index:number){
   const arr=coach[index].questions;
@@ -1284,13 +1284,13 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
    <p style={{fontSize:14,margin:"9px 0",lineHeight:1.45,color:"#264661"}}>{pending?"Continúa el examen pendiente antes de empezar otra sesión.":coach[0].detail||"Añade test con soluciones para preparar tu sesión."}</p>
    {!pending&&coach[0].target&&<p style={{fontSize:13,overflowWrap:"anywhere",margin:"5px 0 10px"}}>Para reforzar · {coach[0].target}</p>}
    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-    {coach.map((plan,i)=>i===1&&plan.questions.length===coach[0].questions.length?null:
+    {[1,2,3,0].map(i=>{const plan=coach[i];return (
      <button type="button" key={i} disabled={!!pending||!loaded||saving||!plan.questions.length} onClick={()=>personalizedTest(i)}
       style={{flex:"1 1 124px",padding:"10px 6px",minHeight:42,fontSize:13,borderRadius:11,background:i?"white":"#305d94",color:i?"#305d94":"white",border:"1px solid #305d94",opacity:pending||!loaded||saving||!plan.questions.length ? 0.55 : 1}}>
-      {i?"Rápida":"Empezar"}{plan.questions.length?" · "+plan.questions.length+" preg.":""}
-     </button>)}
+      {[30,5,10,15][i]} min · {plan.questions.length} preg.
+     </button>);})}
    </div>
-   <p style={{fontSize:12,margin:"10px 0 0",color:"#36536c"}}>Sin cronómetro · Corrección al responder. <a style={{color:"#305d94",textDecoration:"underline"}} href="https://mi-academia-app.vercel.app/">Combinar las tres materias</a></p>
+   <p style={{fontSize:12,margin:"10px 0 0",color:"#36536c"}}>Tiempos orientativos según las preguntas disponibles · Corrección al responder. <a style={{color:"#305d94",textDecoration:"underline"}} href="https://mi-academia-app.vercel.app/">Combinar las tres materias</a></p>
  </section>
     {pending&&<section className="panel">
      <h2>💾 Tu examen pendiente</h2>
