@@ -12,7 +12,7 @@ function tituloVisible(value:string){
 
 type Q={question:string;options:string[];correctIndex:number;explanation:string};
 type TestCategory="normal"|"repaso";
-type T={id:string;title:string;source_name:string;questions:Q[];created_at:string;category?:TestCategory};
+type T={id:string;user_id?:string;title:string;source_name:string;questions:Q[];created_at:string;category?:TestCategory};
 type ErrorRow={question_key:string;question:string;options:string[];correct_index:number;explanation:string;source_title:string;times_failed:number;consecutive_correct:number};
 type R={id:string;test_id?:string|null;test_title:string;score:number;correct:number;total:number;created_at:string};
 
@@ -484,6 +484,8 @@ export default function Academy(){
  const [libraryCategory,LibraryCategory]=useState<TestCategory>("normal"),[importCategory,ImportCategory]=useState<TestCategory>("normal"),[changingCategory,ChangingCategory]=useState<string|null>(null);
  const [dailyCount,DailyCount]=useState(50),[dailyMode,DailyMode]=useState("exam"),[dailyHistory,DailyHistory]=useState<R[]>([]);
  const [saving,Saving]=useState(false);
+ const [adminOwner,AdminOwner]=useState<string|null>(null),[deletingTest,DeletingTest]=useState<string|null>(null);
+ const deletingTestRef=useRef(false);
  const finishing=useRef(false);
  const latestFinish=useRef<()=>void>(()=>{});
  const pdfQuestions=useRef<Q[]|null>(null);
@@ -507,6 +509,14 @@ export default function Academy(){
  },[tests]);
  const doubts=useDoubts<Q>(uid,keyOf);
  const token=session?.access_token;
+ useEffect(()=>{
+  let alive=true;
+  AdminOwner(null);
+  if(uid&&token)void (async()=>{
+   try{const r=await supabase.rpc("es_administrador");if(alive&&!r.error&&r.data===true)AdminOwner(uid);}catch{}
+  })();
+  return()=>{alive=false};
+ },[uid,token]);
 
  type Saved={active:T;qs:Q[];answers:Record<number,number>;mode:string;kind:string;seconds:number;timed:boolean;penalty:number};
  type Activity={id:string;result_id?:string|null;study_date:string;test_title:string;test_type:string;score:number;correct:number;incorrect:number;unanswered:number;total:number};
@@ -1053,11 +1063,25 @@ export default function Academy(){
   finally{ChangingCategory(null);}
  }
 
- async function del(id:string){
-  if(confirm("¿Borrar este test?")){
-   await supabase.from("tests").delete().eq("id",id);
-   refresh();
-  }
+ async function del(t:T){
+  if(!uid||adminOwner!==uid||t.user_id!==uid||deletingTestRef.current||saving)return;
+  if(pending?.active?.id===t.id){M("Termina o descarta el examen pendiente antes de eliminar este test.");return;}
+  const when=new Date(t.created_at).toLocaleString("es-ES");
+  if(!confirm(`¿Eliminar «${t.title}»?\n${t.questions.length} preguntas · Subido: ${when}\nSe eliminará solo este test de la biblioteca compartida. Los resultados guardados se conservan. No se puede deshacer.`))return;
+  deletingTestRef.current=true;DeletingTest(t.id);
+  try{
+   const u=await supabase.auth.getUser();
+   if(u.error||u.data.user?.id!==uid)throw Error("Vuelve a iniciar sesión.");
+   const admin=await supabase.rpc("es_administrador");
+   if(admin.error||admin.data!==true)throw Error("Solo la administradora puede eliminar test.");
+   const r=await supabase.from("tests").delete().eq("id",t.id).eq("user_id",uid).select("id");
+   if(r.error)throw r.error;
+   if(r.data?.length!==1||r.data[0].id!==t.id)throw Error("No se pudo confirmar la eliminación. Revisa tus permisos.");
+   Tests(prev=>prev.filter(x=>x.id!==t.id));
+   M(`Test eliminado: ${t.title}. Actualiza los test descargados en la app para reflejar el cambio.`);
+   try{await refresh();}catch{}
+  }catch(e:any){M("No se pudo eliminar: "+(e?.message||String(e)));}
+  finally{deletingTestRef.current=false;DeletingTest(null);}
  }
 
  const attempts=[...activities,...results.filter(r=>!activities.some(a=>a.result_id===r.id)).map(r=>({...r,study_date:localDay(new Date(r.created_at)),test_type:"normal"}))];
@@ -1165,6 +1189,8 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
 .shell .cards .test:last-child:not(:first-child) .actions details div{top:auto;bottom:100%}
 .shell .cards .test .actions button{min-height:31px;font-size:12px}
 .shell .cards .test .actions .delete{color:#93223e}
+.shell .cards .test .actions .delete-test{background:#fff0f2;border:1px solid #e8bbc5;font-weight:650;white-space:nowrap;min-height:40px}
+@media(max-width:720px){.shell .cards .test>.actions{display:flex;flex-direction:column;align-items:stretch}.shell .cards .test .actions .delete-test{padding:7px 8px;font-size:11px}}
 .shell .hero{padding:12px 16px;margin-bottom:9px}
 .shell .hero h2{font-size:21px;margin:2px 0}
 .shell .stats{margin:8px 0;gap:7px}.shell .stats div{padding:8px 12px}.shell .stats b{font-size:19px}
@@ -1331,12 +1357,13 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
  {!!rows.length&&<details><summary style={{cursor:"pointer"}}>Mis intentos</summary><p>Primera · {rows[rows.length-1].score} · Última · {rows[0].score} · Mejor · {Math.max(...rows.map(r=>Number(r.score)))}</p>{rows.map(r=><p key={r.id}>{new Date(r.created_at).toLocaleString("es-ES")} · {Number(r.score).toFixed(2)}/10 <button disabled={calendarBusy||!calendarReady} onClick={()=>deleteResult(r)}>Borrar intento</button></p>)}</details>}
  </div>
 })()}
-      <p>{t.questions?.length||0} preguntas · {new Date(t.created_at).toLocaleDateString("es-ES")}</p>
+      <p>{t.questions?.length||0} preguntas · {adminOwner===uid&&t.user_id===uid?new Date(t.created_at).toLocaleString("es-ES"):new Date(t.created_at).toLocaleDateString("es-ES")}</p>
       <div className="actions">
        <button className="primary" onClick={()=>open(t)}>Abrir</button>
        <details name="test-tools" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false}} onKeyDown={e=>{if(e.key==="Escape")e.currentTarget.open=false}}><summary aria-label={"Opciones de "+t.title}>⋮</summary><div onClick={e=>e.currentTarget.closest("details")?.removeAttribute("open")}>
        <button disabled={changingCategory!==null} onClick={()=>changeCategory(t)}>{changingCategory===t.id?"Moviendo…":categoryOf(t)==="normal"?"Mover a repaso":"Mover a normales"}</button>
-       <button className="delete" disabled={changingCategory===t.id} onClick={()=>del(t.id)}>Borrar test</button></div></details>
+       </div></details>
+       {uid&&adminOwner===uid&&t.user_id===uid&&<button type="button" className="delete delete-test" title={"Eliminar "+t.title} disabled={deletingTest!==null||changingCategory!==null||saving} onClick={()=>del(t)}>{deletingTest===t.id?"Eliminando…":"Eliminar test"}</button>}
       </div>
      </article>)}
     </div>}
