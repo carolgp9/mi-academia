@@ -1190,13 +1190,33 @@ section.studyPlan button{padding:8px 6px!important;min-height:37px!important;fon
 .shell .cards .test .actions button{min-height:31px;font-size:12px}
 .shell .cards .test .actions .delete{color:#93223e}
 .shell .cards .test .actions .delete-test{background:#fff0f2;border:1px solid #e8bbc5;font-weight:650;white-space:nowrap;min-height:40px}
-@media(max-width:720px){.shell .cards .test>.actions{display:flex;flex-direction:column;align-items:stretch}.shell .cards .test .actions .delete-test{padding:7px 8px;font-size:11px}}
+
 .shell .hero{padding:12px 16px;margin-bottom:9px}
 .shell .hero h2{font-size:21px;margin:2px 0}
 .shell .stats{margin:8px 0;gap:7px}.shell .stats div{padding:8px 12px}.shell .stats b{font-size:19px}
 @media(min-width:801px){.shell aside{width:174px;padding:12px 9px;gap:5px}.shell .main{margin-left:174px;padding:15px 18px}.shell aside .nav{font-size:12px;padding:8px}.shell aside .brand{margin-bottom:10px}}
-@media(max-width:720px){.shell .cards .test{grid-template-columns:minmax(0,1fr) auto;gap:4px 6px;padding:8px}.shell .cards .test .pdf{display:none}.shell .cards .test>h3,.shell .cards .test>p{grid-column:1}.shell .cards .test>.stamp{grid-area:3/1/4/3}.shell .cards .test>.stamp details{display:inline-block;margin-left:10px}.shell .cards .test>.actions{grid-area:1/2/3/3}}
-@media(pointer:coarse){.shell .cards .test .actions button,.shell .cards .test>.actions summary{min-height:40px;line-height:normal;padding:9px 12px}}`}</style>
+
+/* Compact test list: title and details above a single action row on phones. */
+@media(max-width:720px){
+.shell .cards .test{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto auto;gap:3px 6px;padding:8px 10px}
+.shell .cards .test .pdf{display:none}
+.shell .cards .test>h3{grid-area:1/1/2/3;font-size:13px}
+.shell .cards .test>p{grid-area:2/1/3/3;font-size:11px}
+.shell .cards .test>.stamp{grid-area:3/1/4/2;min-width:0;font-size:11px;overflow-wrap:anywhere}
+.shell .cards .test>.stamp details{display:block;margin:3px 0 0}
+.shell .cards .test>.stamp button{font-size:11px;white-space:normal;max-width:100%;padding:5px}
+.shell .cards .test>.actions{grid-area:3/2/4/3;display:flex;flex-direction:row;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px}
+.shell .cards .test>.actions>details>summary{display:grid;place-items:center;min-width:40px;padding:0}
+.shell .cards .test .actions button{padding:6px 9px;font-size:11px}
+.shell .cards .test:has(.stamp details[open])>.stamp{grid-area:3/1/4/3}
+.shell .cards .test:has(.stamp details[open])>.actions{grid-area:4/1/5/3}
+}
+@media(max-width:359px){
+.shell .cards .test>.stamp{grid-area:3/1/4/3}
+.shell .cards .test>.actions{grid-area:4/1/5/3;justify-content:flex-start;flex-wrap:wrap}
+}
+
+@media(pointer:coarse){.shell .cards .test .actions button,.shell .cards .test>.actions summary{min-height:44px;line-height:normal}.shell .cards .test>.actions>details>summary{min-width:44px}}`}</style>
   <aside onClick={e=>{if((e.target as Element).closest(".nav"))e.currentTarget.classList.remove("showNav")}}><button type="button" className="compactNav" onClick={e=>e.currentTarget.parentElement?.classList.toggle("showNav")}>☰ Secciones</button>
    <div className="brand"><span className="logo sm">MA</span> Estudio</div>
    <button onClick={()=>V("library")} className={view==="library"?"nav active":"nav"}>▦ Mi biblioteca</button>
